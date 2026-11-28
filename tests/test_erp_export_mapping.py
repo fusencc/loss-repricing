@@ -172,9 +172,32 @@ def test_raw_and_approved_evidence_cannot_silently_disagree(sources, corruption,
         line["detail_ref"] = evidence["orders"][1]["lines"][0]["detail_ref"]
 
     report = preview_pricing(capture, evidence, exports=files)
-    assert code in {issue["code"] for issue in report["export_mapping"]["evidence_conflicts"]}
-    affected=line["mapping"]["key"]["item_id"]
-    assert not any(row["ready"] for row in report["decisions"] if row["key"]["item_id"]==affected)
+    conflicts = report["export_mapping"]["evidence_conflicts"]
+    assert [(issue["order_id"], issue["code"]) for issue in conflicts] == [("000001", code)]
+    assert ["000001", "01"] not in map(json.loads, report["references"]["retained_row_ids"])
+    affected_item = line["mapping"]["key"]["item_id"]
+    ready = [row for row in report["decisions"] if row["ready"] and row["key"]["item_id"] == affected_item]
+    if corruption == "sku":
+        decision, = ready
+        assert decision["key"] == evidence["orders"][1]["lines"][0]["mapping"]["key"]
+        assert [json.loads(row_id) for row_id in decision["source_row_ids"]] == [["000002", "01"]]
+        assert json.loads(decision["selected_row_id"]) == ["000002", "01"]
+    else:
+        assert not ready
+
+
+def test_approved_evidence_cannot_price_an_ambiguous_export_target(sources):
+    capture, evidence, details, variants = sources
+    first = variants[0]
+    other_item = (*first[:3], "0001099", *first[4:])
+    files = exports(details, [*variants, other_item])
+    bind_refs(evidence, preview_pricing(capture, exports=files))
+
+    report = preview_pricing(capture, evidence, exports=files)
+    rows = [row for row in report["export_mapping"]["rows"] if row["erp_sku"] == "ERP-SAMPLE-A"]
+    assert [row["code"] for row in rows] == ["ambiguous_online_variant", "ambiguous_online_variant"]
+    ready = {(row["key"]["item_id"], row["key"]["sku"]) for row in report["decisions"] if row["ready"]}
+    assert ready == {("0001002", "SAMPLE-B")}
 
 
 def test_two_physical_rows_of_the_same_order_and_sku_are_retained(sources):

@@ -242,10 +242,14 @@ def test_preview_batch_preserves_partial_failure_and_independent_verification(re
     batch_id = job["batch_id"]
     detail = client.get(f"/api/batches/{batch_id}")
     assert detail.status_code == 200
-    assert detail.json()["status"] == "pending_verification"
+    batch = detail.json()
+    assert batch["status"] == "completed"
     assert sorted(sent) == ["0001001", "0001002"]
-    assert not observed
+    states = {row["key"]["item_id"]: (row["status"], row["execution"]["state"]) for row in batch["items"]}
+    assert states == {sent[0]: ("已提价", "accepted"), sent[1]: ("待处理", "failed")}
     worker.tick(now.timestamp() + 61)
+    assert not observed
+    app.state.service.reconcile()
     assert client.get(f"/api/batches/{batch_id}").json()["status"] == "completed"
     assert observed == sent[:1]
     with factory() as session:

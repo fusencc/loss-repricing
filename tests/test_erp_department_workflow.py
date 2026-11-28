@@ -104,6 +104,10 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
         sessions.append(web_session)
         return {'capture_id': 'group', 'capture_complete': True, 'groups': []}
 
+    def collect_samples(settings, groups, web_session, directory):
+        sessions.append(web_session)
+        return [], []
+
     def lookup(settings, capture, progress, session):
         sessions.append(session)
         attempted.append(('lookup', capture['department']))
@@ -129,6 +133,7 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *a, **k: {})
     monkeypatch.setattr(erp_workflow, 'query_current_erp_fx', lambda *a: {'ref': 'test-fx'})
     monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', collect)
+    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', collect_samples)
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda runtime, result: result)
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, depts: (
         {d: {'department': d, 'capture_id': d, 'capture_complete': True, 'cleaning_status': 'saved'} for d in depts}, {}))
@@ -137,7 +142,7 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
     result = erp_workflow.run_workflow(Settings(_env_file=None, runtime_dir=tmp_path))
     assert attempted[:4] == [('lookup', d) for d in bulk.ERP_DEPARTMENTS]
     assert sorted(attempted[4:]) == sorted(('evaluate', d) for d in bulk.ERP_DEPARTMENTS if d != 'Tiktok五部')
-    assert len(sessions) == 5
+    assert len(sessions) == 2 + len(bulk.ERP_DEPARTMENTS)
     assert [dept['status'] for dept in result['departments']] == ['blocked', 'failed', 'completed', 'completed']
     assert result['status'] == 'needs_attention'
     assert result['ready_prices'] == 2
@@ -153,6 +158,7 @@ def test_clean_index_failure_does_not_block_saved_capture(tmp_path, monkeypatch)
     monkeypatch.setattr(erp_workflow, 'query_current_erp_fx', lambda *a: {'ref': 'test-fx'})
     monkeypatch.setattr(erp_workflow, 'ERP_DEPARTMENTS', ('Tiktok一部',))
     monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', lambda *args, **kwargs: {'groups': []})
+    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *args: ([], []))
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda *args: {
         'tk_sample_order_ids': [], 'capture_id': 'already-saved', 'capture_complete': True, 'cleaning_status': 'failed', 'groups': [],
         'department': 'Tiktok一部',
@@ -208,7 +214,6 @@ def test_round_reuses_real_erp_and_sales_authentication_and_clock(tmp_path, monk
     from app.adapters.official_price_logs import capture_recent_price_changes
     from app.adapters.sales_platform_capture import capture_platform_controls
     from app.domain.types import VariantKey
-    from app.adapters.erp_order_headers import capture_order_headers
 
     erp_clock, sales_clock = [0], [0]
     def erp_sleep(seconds):
@@ -221,11 +226,25 @@ def test_round_reuses_real_erp_and_sales_authentication_and_clock(tmp_path, monk
     monkeypatch.setattr(sales_auth, 'sleep', sales_sleep)
     erp_calls, sales_calls = [], []
     def erp_handler(request):
-        erp_calls.append((request.url.path, erp_clock[0]))
-        if request.url.path.endswith('/login'):
+        path = request.url.path
+        erp_calls.append((path, erp_clock[0]))
+        if path.endswith('/login'):
             return httpx.Response(200, json={'code':200,'data':{'accessToken':'ERP-TEST'}})
         assert request.headers['authorization'] == 'ERP-TEST'
+        if path == '/sample.xlsx':
+            assert request.method == 'GET'
+            return httpx.Response(200, content=xlsx(['订单编号'], [['SAMPLE']]))
+        assert request.method == 'POST'
         body = json.loads(request.content)
+        if path == bulk.ORDER_EXPORT:
+            assert body == {'orderIdList': ['SAMPLE']}
+            return httpx.Response(200, json={'code': 200, 'data': '下载任务【sample】'})
+        if path == bulk.TASKS:
+            return httpx.Response(200, json={'code': 200, 'data': [
+                {'fileName': 'sample', 'source': 'orderList', 'status': 'success', 'downloadUrl': '/sample.xlsx'}]})
+        assert path == bulk.BLOCKED_LIST
+        if body.get('sampleOrder') == '1':
+            return httpx.Response(200, json={'code': 0, 'data': {'pages': 1, 'records': [{'orderid': 'SAMPLE'}]}})
         assert body['filter1'] == 'r.orderid'
         row = {'orderid':'ORDER','shopid':'SHOP','shopname':'SHOPPH','platform':'TikTok'}
         return httpx.Response(200, json={'code':0,'data':{'records':[row],'total':1}})
@@ -253,7 +272,8 @@ def test_round_reuses_real_erp_and_sales_authentication_and_clock(tmp_path, monk
 
     def collect(settings, *, web_session, **kwargs):
         assert 'department' not in kwargs
-        return {'capture_id': 'parent', 'capture_complete': True, 'groups': []}
+        return {'capture_id': 'parent', 'capture_complete': True,
+                'groups': [{'candidate_order_ids': ['ORDER', 'SAMPLE']}]}
 
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, depts: ({
         d: {'capture_id': d, 'department': d, 'capture_complete': True, 'cleaning_status': 'saved',
@@ -278,7 +298,13 @@ def test_round_reuses_real_erp_and_sales_authentication_and_clock(tmp_path, monk
                         erp_capture_request_interval_seconds=16,sales_request_interval_seconds=2)
     result = erp_workflow.run_workflow(settings)
     assert result['status'] == 'completed'
-    assert len(erp_calls) == 5 and sum(path.endswith('/login') for path, _ in erp_calls) == 1
-    assert [when for _,when in erp_calls] == list(range(0, 5 * 16, 16))
+    assert result['tk_sample_orders'] == 1
+    sample_export, = result['tk_sample_exports']
+    assert sample_export['status'] == 'complete' and Path(sample_export['file']).is_file()
+    assert [path for path, _ in erp_calls] == [
+        '/newIp/system/login', bulk.BLOCKED_LIST, bulk.ORDER_EXPORT, bulk.TASKS, '/sample.xlsx',
+        *[bulk.BLOCKED_LIST for _ in bulk.ERP_DEPARTMENTS],
+    ]
+    assert [when for _, when in erp_calls] == [i * 16 for i in range(len(erp_calls))]
     assert len(sales_calls) == 16 and sum(path.endswith('/token') for path, _ in sales_calls) == 4
     assert all(client.is_closed for client in clients)

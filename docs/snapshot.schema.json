@@ -211,6 +211,36 @@
           ],
           "title": "Retail Price"
         },
+        "sales_vat_percent": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sales Vat Percent"
+        },
+        "cross_border_logistics_cost": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cross Border Logistics Cost"
+        },
         "marketing_price": {
           "anyOf": [
             {

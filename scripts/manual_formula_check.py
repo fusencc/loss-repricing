@@ -3,9 +3,12 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import sys
 
-from app.domain.engine import evaluate
-from app.domain.types import Snapshot
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+
+from app.domain.engine import evaluate  # noqa: E402
+from app.domain.types import Snapshot  # noqa: E402
 
 
 # 手动修改这里，金额全部用字符串。以下均为合成参数，不是公司已验收费用。

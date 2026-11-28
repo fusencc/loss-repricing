@@ -111,6 +111,7 @@ def test_fresh_collection_runs_download_clean_evaluate_and_archive(tmp_path, mon
         monkeypatch.setattr(erp_workflow, name, observed)
     observe_stage('capture_order_headers', ('web_session',))
     observe_stage('capture_erp_details', ('web_session',))
+    observe_stage('_evaluate_capture', ('client', 'auth'))
     observe_stage('capture_sales_batch', ('client', 'auth'))
 
     # 替代外部 HTTP 服务；实际采集器、XLSX读取、归档、SQLite及规则均执行。
@@ -141,7 +142,11 @@ def test_fresh_collection_runs_download_clean_evaluate_and_archive(tmp_path, mon
     workflow = erp_workflow.run_workflow(Settings(_env_file=None, runtime_dir=tmp_path))
     assert connections['bulk'][0] is not None
     assert connections['bulk'] == connections['capture_order_headers'] == connections['capture_erp_details']
-    assert connections['fees'] == connections['capture_sales_batch']
+    group_client, group_auth = connections['fees']
+    department_client, department_auth = connections['_evaluate_capture']
+    assert connections['capture_sales_batch'] == (department_client, department_auth)
+    assert department_client is not group_client and department_auth is not group_auth
+    assert group_client.is_closed and department_client.is_closed
     result, = workflow['departments']
     assert result['mode'] == 'capture' and result['status'] == 'blocked'
     assert result['summary']['unique_orders'] == 1

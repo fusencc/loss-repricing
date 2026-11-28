@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.adapters.base import LookupResult, SubmitResult
+from app.domain.engine import evaluate
+from app.domain.types import Snapshot
 from app.main import create_app
 from app.models import Execution, Job, VariantGuard
 from app.services import execution, scheduled_departments, store
@@ -21,7 +23,18 @@ def test_daily_archive_to_public_records_with_mixed_receipts(department, departm
     import pytest
     monkeypatch.setattr(httpx.HTTPTransport, 'handle_request', lambda *_: pytest.fail('unexpected external HTTP'))
     service, factory, _, transport, _, _ = department
-    _, report, scope, day = department_artifact
+    path, report, scope, day = department_artifact
+    # 用本轮税后上传合同及同一子商品的 VAT、物流成本生成部门归档。
+    snapshot = Snapshot.model_validate(report['_snapshot'])
+    contract = snapshot.contracts['MY']
+    contract.upload_column, contract.rounding = '税后价格', 'ROUND_UP'
+    for online in snapshot.online:
+        online.sales_vat_percent = Decimal('1')
+        online.cross_border_logistics_cost = Decimal('0.20')
+    decisions = evaluate(snapshot, datetime.fromisoformat(report['evaluated_at']))
+    report.update(_snapshot=snapshot.model_dump(mode='json'),
+                  decisions=[decision.model_dump(mode='json') for decision in decisions])
+    path.write_text(json.dumps(report), encoding='utf-8')
     # 此处要让两条都进入模拟上传；归属冲突另有独立覆盖。
     seller_file = Path(scope['seller_candidates_file'])
     sellers = json.loads(seller_file.read_bytes())['sellers']
@@ -52,7 +65,7 @@ def test_daily_archive_to_public_records_with_mixed_receipts(department, departm
     monkeypatch.setattr(transport, 'submit', submit)
     monkeypatch.setattr(transport, 'lookup', lookup)
     expected = {row['key']['item_id']: Decimal(row['upload_price']) for row in report['decisions'] if row['ready']}
-    assert len(expected) == 2
+    assert expected == {'0001001': Decimal('20.80'), '0001002': Decimal('33.00')}
     job_id = store.enqueue(factory, 'run', {'date': day.isoformat()}, f'daily:{day.isoformat()}')
     worker = Worker(factory, service)
     worker.tick(now.timestamp())
