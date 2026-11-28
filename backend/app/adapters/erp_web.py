@@ -6,6 +6,10 @@ import httpx
 from app.adapters.base import SourceUnavailable
 
 
+class ErpResponseFormatError(SourceUnavailable):
+    """ERP 响应无法解析。"""
+
+
 class ErpBusinessFailure(SourceUnavailable):
     """仅保留数字业务码；未有合同的业务码不推断为无权限。"""
 
@@ -25,14 +29,14 @@ class ErpAccountRateLimited(ErpBusinessFailure):
 BLOCKED_LIST_RETRY_DELAYS = (16, 32)
 
 
-def retry_erp_read(call, *, delays=(0, 0), wait=sleep):
+def retry_erp_read(call, *, delays=(0, 0), wait=sleep, retry_errors=(httpx.ConnectTimeout, httpx.ReadTimeout)):
     """Retry an idempotent read after a connection/read timeout or HTTP 5xx."""
     for attempt, delay in enumerate((0, *delays)):
         if delay:
             wait(delay)
         try:
             return call()
-        except (httpx.ConnectTimeout, httpx.ReadTimeout):
+        except retry_errors:
             if attempt == len(delays):
                 raise
         except httpx.HTTPStatusError as exc:

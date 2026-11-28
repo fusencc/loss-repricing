@@ -131,3 +131,41 @@ def test_daily_sample_workbook_is_downloaded_before_local_matching(tmp_path, fai
         assert (tmp_path / 'tk-sample-orders-001.xlsx').is_file()
     assert pages == [1, 2]
     assert exports == [[f'O{i:03d}' for i in range(101)]]
+
+
+@pytest.mark.parametrize('last_status,expected_calls', [(200, 3), (503, 3), (403, 1)])
+def test_sample_retry_budget_is_per_page(tmp_path, monkeypatch, last_status, expected_calls):
+    from app.adapters.base import SourceUnavailable
+    from app.adapters.erp_bulk_capture import _session
+    from app.adapters.erp_order_headers import capture_tk_sample_orders
+
+    pages = []
+    monkeypatch.setattr('app.adapters.erp_bulk_capture.sleep', lambda delay: None)
+
+    def handler(request):
+        if request.url.path.endswith('/login'):
+            return httpx.Response(200, json={'code': 200, 'data': {'accessToken': 'test'}})
+        page = json.loads(request.content)['page']
+        pages.append(page)
+        if page == 2:
+            if last_status == 403:
+                return httpx.Response(403)
+            if pages.count(2) == 1:
+                raise httpx.ReadTimeout('timeout')
+            if pages.count(2) == 2:
+                return httpx.Response(200, content=b'invalid json')
+            if last_status == 503:
+                return httpx.Response(503)
+        return httpx.Response(200, json={'code': 0, 'data': {'records': [], 'pages': 2}})
+
+    settings = Settings(_env_file=None, erp_username='U', erp_password='P')
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client, _session(settings, client) as session:
+        if last_status == 503:
+            with pytest.raises(SourceUnavailable, match='名单不完整：第2页'):
+                capture_tk_sample_orders(settings, [], session, tmp_path)
+        elif last_status == 403:
+            with pytest.raises(httpx.HTTPStatusError):
+                capture_tk_sample_orders(settings, [], session, tmp_path)
+        else:
+            assert capture_tk_sample_orders(settings, [], session, tmp_path) == ([], [])
+    assert pages == [1] + [2] * expected_calls
