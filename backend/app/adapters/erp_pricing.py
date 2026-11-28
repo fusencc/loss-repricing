@@ -617,7 +617,7 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
         if any(finance_coverage.get(source, (False, False)))
         and scope_matches and valid_observation_window and not capture.sample_only
     ]
-    issues, normalized, references = [], [], {}
+    issues, normalized, references = [], defaultdict(list), {}
     held_targets = set()
     shop_ids_by_name = defaultdict(set)
     if live is not None:
@@ -707,7 +707,7 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
                 continue
             row_id = json.dumps([order_id, line.detail_id], ensure_ascii=False, separators=(",", ":"))
             references[row_id] = {
-                "order_id": order_id, "detail_id": line.detail_id, "detail_ref": line.detail_ref,
+                "order_id": order_id, "sources": sources, "detail_id": line.detail_id, "detail_ref": line.detail_ref,
                 "mapping_ref": line.mapping.ref, "erp_shop": line.mapping.erp_shop, "loss_ref": line.loss.ref,
                 "target": line.mapping.key.model_dump(mode="json"), "main_sku": line.mapping.main_sku,
                 # 留存证据合同的原币和金额粒度，缺汇率时也能核对明细归属。
@@ -716,21 +716,24 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
                     "currency": line.loss.currency, "basis": line.loss.basis,
                 },
             }
-            normalized.append((row_id, order_id, sources, line))
+            normalized[line.mapping.key.identity()].append((row_id, order_id, sources, line))
 
-    blocked_skus = {
-        line.mapping.key.identity() for _, _, sources, line in normalized
-        if live is not None and has_blocked_source(sources) and line.loss.amount < 0
-    }
     lines = []
-    for row_id, order_id, sources, line in normalized:
-        if line.mapping.key.target_identity() in held_targets:
-            _add_issue(issues, order_id, sources, "target_held", line)
-            continue
-        if line.mapping.key.identity() in blocked_skus and not has_blocked_source(sources):
-            references[row_id]['excluded_reason'] = 'sku_in_blocked_orders'
-            continue
-        lines.extend(_source_line(capture, order_id, source, row_id, line) for source in sources)
+    for candidates in normalized.values():
+        blocked_first = live is not None and any(has_blocked_source(sources) for _, _, sources, _ in candidates)
+        for row_id, order_id, sources, line in candidates:
+            if line.mapping.key.target_identity() in held_targets:
+                _add_issue(issues, order_id, sources, "target_held", line)
+                continue
+            if live is not None:
+                # 同一明细只归入一个来源，原始来源全集保存在 references。
+                selected = next((source for source in sources if source.startswith('blocked_')), None)
+                if blocked_first and selected is None:
+                    references[row_id]['excluded_reason'] = 'sku_in_blocked_orders'
+                    continue
+                lines.append(_source_line(capture, order_id, selected or sources[0], row_id, line))
+            else:
+                lines.extend(_source_line(capture, order_id, source, row_id, line) for source in sources)
 
     if live_online is not None:
         issues.extend(live_online.issues)

@@ -528,6 +528,7 @@ def test_live_online_bundle_uses_same_engine_and_cannot_cross_capture(source_fil
         'date_policy':'current_config_on_usage_day','synthetic':True}
     prepared=prepare_pricing(capture,current_fx=fx,order_preparation=prep,online_preparation=bundle)
     assert len(prepared.snapshot.online)==1
+    assert [row.source for row in prepared.snapshot.lines if row.order_id == '000001'] == ['blocked_allocatable']
     decisions=evaluate(prepared.snapshot,prepared.evaluated_at)
     first=next(row for row in decisions if row.key.item_id=='0001001')
     assert first.ready and first.upload_price>Decimal('20')
@@ -840,3 +841,6 @@ def test_only_negative_blocked_orders_take_priority_for_same_online_sku(source_f
                 row['fields']['店铺'] = mapping['erp_shop']
     refs = prepare_pricing(capture, order_preparation=prep).report['references']
     assert [refs['lines'][rid]['order_id'] for rid in refs['retained_row_ids']] == expected
+
+    if first_margin == '-0.01':
+        assert refs['lines'][refs['retained_row_ids'][0]]['sources'] == ['loss_allocatable', 'blocked_allocatable']
