@@ -540,7 +540,7 @@ def test_blocked_small_pages_have_disjoint_verified_ranges():
     assert [(p['start'],p['end']) for p in group['pages'] if p['verified']] == [(0,100),(100,101)]
 
 
-@pytest.mark.parametrize('drift', [False, True])
+@pytest.mark.parametrize('drift', [-1, 0, 1])
 def test_blocked_pagination_uses_observed_orders_despite_total_drift(tmp_path, drift):
     pages = []
     submissions = []
@@ -559,7 +559,7 @@ def test_blocked_pagination_uses_observed_orders_despite_total_drift(tmp_path, d
             start, stop = (0,100) if body['page'] == 1 else (100,101)
             records = [{'orderid':f'B{i:04d}','status':3,'platform':'Tiktok','jzfh':'1'}
                        for i in range(start,stop)]
-            total = 102 if drift and body['page'] == 2 else 101
+            total = 101 + drift if body['page'] == 2 else 101
             return httpx.Response(200, json={'code':0,'data':{'total':total,'records':records}})
         if path.endswith('/asyncOrderListDownload'):
             submissions.append(body)
@@ -579,11 +579,11 @@ def test_blocked_pagination_uses_observed_orders_despite_total_drift(tmp_path, d
     assert len(group['candidate_order_ids']) == group['total'] == 101
     assert group['failed_pages'] == [] and 'list_error' not in group
     assert group['error'] is None
-    assert group['pages'][-1]['total'] == (102 if drift else 101)
+    assert group['pages'][-1]['total'] == 101 + drift
     assert result['selection_complete'] and result['capture_complete']
     from app.adapters.erp_pricing import CaptureGroup
-    normalized = CaptureGroup.model_validate(group)
-    assert normalized.finance_coverage('集团二部') == (True, False)
+    archived = CaptureGroup.model_validate({**group, 'total': group['pages'][-1]['total']})
+    assert archived.finance_coverage('集团二部') == (True, False)
 
 
 @pytest.mark.parametrize('totals, counts', [

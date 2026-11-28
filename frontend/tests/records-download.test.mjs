@@ -52,7 +52,7 @@ test('personal export rounds only amount fields to two decimals and preserves ID
   const rows = workbook['提价记录']
   assert.equal(rows.length, 4)
   assert.deepEqual(rows[0].map(c => c.value), ['商品编码（SKU）', '商品ID', '产品ID', '店铺名称／编号', '站点', '平台', '一次毛利金额',
-    '毛利币种', '价格币种', '原营销价', '目标营销价', '上传税后价', '记录状态', '更新时间（北京时间）'])
+    '毛利币种', '价格币种', '原营销价', '目标营销价', '上传价格', '记录状态', '更新时间（北京时间）'])
   assert.deepEqual(rows[1].map(c => c.value), [item.key.sku, item.key.item_id, item.key.product_id, item.key.shop_id, 'PH', 'Tiktok',
     '-0.12', 'CNY', 'PHP', '12.12', '13', '20.01',
     '已提价', '2026-11-23 09:00:00'])

@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from app.adapters.base import SourceUnavailable
+from app.adapters.erp_web import retry_erp_read
 from app.adapters.http import TIMEOUT
 from app.adapters.transport_privacy import private_request
 from app.config import Settings
@@ -121,8 +122,10 @@ def query_erp_rates(settings: Settings, *, client=None):
         if not isinstance(token, str) or not token.strip():
             raise SourceUnavailable('ERP登录未返回有效令牌')
         token = re.sub(r'^Bearer\s+', '', token, flags=re.IGNORECASE).strip()
-        payload = _success(client.get(base + PATH, headers={'Authorization': 'Bearer ' + token},
-                                      timeout=TIMEOUT, follow_redirects=False))
+        payload = retry_erp_read(
+            lambda: _success(client.get(base + PATH, headers={'Authorization': 'Bearer ' + token},
+                                        timeout=TIMEOUT, follow_redirects=False)),
+            delays=(1,), retry_errors=(httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError))
         if not isinstance(payload.get('data'), list) or payload.get('hasNext') is True:
             raise SourceUnavailable('ERP汇率列表格式无效或返回不完整')
         return {

@@ -19,6 +19,7 @@ from app.adapters.erp_pricing import candidate_margin_limit
 from app.adapters.normalization import sku_text
 from app.adapters.sales_auth import COLLECTION_STOP_STATUSES, ORIGIN, SalesAuth
 from app.adapters.sales_capture import CURRENCY_RATES, _json_values
+from app.adapters.sales_read import retry_sales_read
 from app.adapters.transport_privacy import private_request
 from app.services.erp_capture_store import write_verified
 
@@ -293,8 +294,8 @@ def capture_sales_batch(settings, capture, candidates, shop_scopes, *, client=No
             persist()
         if variants and auth.stopped_http_status is None:
             try:
-                response = client.get(ORIGIN + CURRENCY_RATES, headers=auth.collection_headers(),
-                                      timeout=30, follow_redirects=False)
+                response = retry_sales_read(lambda: client.get(
+                    ORIGIN + CURRENCY_RATES, headers=auth.collection_headers(), timeout=30, follow_redirects=False))
                 if response.status_code == 429:
                     auth.observe_collection_response(response)
                 response.raise_for_status()

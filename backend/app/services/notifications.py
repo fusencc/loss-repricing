@@ -426,6 +426,11 @@ def _dispatch_notices(factory,config,owner, *, notice_ids=None):
                     query=(notice.task_id,notice.recipient_userid)
                     send=None
                 else:
+                    previous = notice.delivery_evidence[-1] if notice.delivery_evidence else {}
+                    if previous.get('retry_scheduled'):
+                        elapsed = (utcnow() - datetime.fromisoformat(previous['at'])).total_seconds()
+                        if elapsed < previous['retry_after_seconds']:
+                            continue
                     operation = _operation_notice(notice)
                     may_send = client is not None and utcnow().astimezone(BEIJING).hour >= 8
                     name = notice.summary.get('erp_salesperson')
@@ -496,7 +501,14 @@ def _dispatch_notices(factory,config,owner, *, notice_ids=None):
             with factory.begin() as session:
                 notice=session.get(Notice,notice_id)
                 notice.delivery_state=result['state']
-                notice.delivery_evidence=list(notice.delivery_evidence or []) + [dict(result,operation='send' if send else 'query',at=stamp(utcnow()))]
+                now = utcnow()
+                history = notice.delivery_evidence or []
+                outcome = dict(result, operation='send' if send else 'query', at=stamp(now))
+                # 仅首次发送明确未受理时自动补一次。既有发送记录也覆盖人工重试。
+                if send and 'retry_after_seconds' in result and not any(e.get('operation') == 'send' for e in history):
+                    outcome['retry_scheduled'] = True
+                    notice.delivery_state = 'pending'
+                notice.delivery_evidence = [*history, outcome]
                 if result.get('task_id'):
                     notice.task_id=result['task_id']
                 if result.get('request_id') and (send or not notice.request_id):
@@ -504,7 +516,7 @@ def _dispatch_notices(factory,config,owner, *, notice_ids=None):
                 notice.last_error=result.get('error')
                 # Keep accepted timestamp fixed so polling cannot prolong the 24h retention window.
                 if send:
-                    notice.updated_at=stamp(utcnow())
+                    notice.updated_at=stamp(now)
     finally:
         if client:
             client.close()

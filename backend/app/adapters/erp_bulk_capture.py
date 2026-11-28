@@ -199,7 +199,7 @@ def _session(settings, client=None):
                     raise
             return token
 
-        def post(path, body, binary=False, *, success_code=None, page_evidence=None):
+        def post(path, body, binary=False, *, success_code=None, page_evidence=None, retry_read=True):
             expected = success_code if success_code is not None else (0 if path == BLOCKED_LIST else 200)
             if type(expected) is not int or expected not in (0, 200):
                 raise ValueError('ERP成功码须为已核对的0或200')
@@ -230,7 +230,7 @@ def _session(settings, client=None):
             if path == BLOCKED_LIST:
                 r = retry_erp_read(send, delays=BLOCKED_LIST_RETRY_DELAYS, wait=sleep)
             else:
-                r = retry_erp_read(send) if path in (LOSS_EXPORT, TASKS) else send()
+                r = retry_erp_read(send) if retry_read and path in (LOSS_EXPORT, TASKS) else send()
             if binary and r.content.startswith(b'PK'):
                 return r.content
             data = payload(r, expected=expected)
@@ -238,7 +238,7 @@ def _session(settings, client=None):
                 raise SourceUnavailable('ERP亏损下载未返回XLSX')
             return data
 
-        def download(address):
+        def download(address, *, read=retry_erp_read):
             if not isinstance(address, str):
                 raise SourceUnavailable('ERP任务缺少下载地址')
             target = urljoin(WEB_BASE, address)
@@ -247,7 +247,7 @@ def _session(settings, client=None):
                 raise SourceUnavailable('ERP下载地址格式无效')
             # 令牌仅发送到ERP源，带权限下载URL只在内存中使用，不写日志或采集文件。
             headers = {'authorization': authenticate()} if parsed.netloc == urlsplit(WEB_BASE).netloc else {}
-            return retry_erp_read(lambda: request('GET', target, headers=headers)).content
+            return read(lambda: request('GET', target, headers=headers).content)
 
         yield post, download
     finally:

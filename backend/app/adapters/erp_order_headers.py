@@ -2,17 +2,21 @@
 from collections import defaultdict
 from contextlib import nullcontext
 from datetime import datetime, timezone
+from json import JSONDecodeError
 from pathlib import Path
 import re
 from uuid import uuid4
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 import httpx
 from app.adapters.base import SourceUnavailable
 from app.adapters.erp_bulk_capture import BLOCKED_LIST, EXPORT_POLL_LIMIT, ORDER_EXPORT, TASKS, _all_export_rows, _session
-from app.adapters.erp_web import error_evidence
+from app.adapters.erp_web import ErpResponseFormatError, error_evidence, retry_erp_read
 from app.adapters.normalization import identity_text
 from app.services.erp_capture_store import write_verified
 
 FIELDS = ('orderid','shopid','shopname','platform','status','orderNum','sellNum')
+_TRANSIENT_READ_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.DecodingError)
 
 
 def candidate_order_request(capture):
@@ -26,25 +30,48 @@ def candidate_order_request(capture):
     return sorted(requested), issues
 
 
-def _submit_sample_export(post, orders):
-    response = post(ORDER_EXPORT, {'orderIdList': orders})
-    match = re.search(r'下载任务【([^】]+)】', response or '')
-    if not match:
-        raise SourceUnavailable('ERP 未返回样品订单下载任务名')
-    return match[1]
+def _sample_export_url(post, orders):
+    # 只有已知任务明确失败才重建。提交回执丢失或轮询耗尽时结束本份留档。
+    for _ in range(3):
+        response = post(ORDER_EXPORT, {'orderIdList': orders})
+        match = re.search(r'下载任务【([^】]+)】', response or '')
+        if not match:
+            raise SourceUnavailable('ERP 未返回样品订单下载任务名')
+        task = _wait_sample_export(post, match[1])
+        if task is not None:
+            return task['downloadUrl']
+    raise SourceUnavailable('ERP 样品订单下载任务失败')
 
 
 def _wait_sample_export(post, name):
-    for _ in range(EXPORT_POLL_LIMIT):
-        data = post(TASKS, {'pageNum': 1, 'pageSize': 100, 'source': 'orderList'})
+    consecutive_failures = 0
+    for attempt in range(1, EXPORT_POLL_LIMIT + 1):
+        try:
+            data = post(TASKS, {'pageNum': 1, 'pageSize': 100, 'source': 'orderList'}, retry_read=False)
+        except (*_TRANSIENT_READ_ERRORS, httpx.HTTPStatusError, JSONDecodeError, ErpResponseFormatError) as error:
+            consecutive_failures += 1
+            if (consecutive_failures == 3 or attempt == EXPORT_POLL_LIMIT
+                    or (isinstance(error, httpx.HTTPStatusError) and not error.response.is_server_error)):
+                raise
+            continue
+        consecutive_failures = 0
         tasks = data['records'] if isinstance(data, dict) else data
         task = next((row for row in tasks if row['fileName'] == name
                      and row['source'] == 'orderList'), None)
         if task and task['status'] == 'success':
-            return task['downloadUrl']
+            return task
         if task and task['status'] in ('failed', 'failure', 'interrupted'):
             return None
     raise SourceUnavailable('等待 ERP 样品订单下载超时')
+
+
+def _read_sample_workbook(get, staging, archive):
+    def read():
+        archive['attempts'] += 1
+        staging.write_bytes(get())
+        return _all_export_rows(staging)[1]
+
+    return retry_erp_read(read, retry_errors=(*_TRANSIENT_READ_ERRORS, BadZipFile, ParseError, EOFError, KeyError))
 
 
 def capture_tk_sample_orders(settings, groups, web_session, directory):
@@ -69,33 +96,21 @@ def capture_tk_sample_orders(settings, groups, web_session, directory):
     for offset in range(0, len(orders), 1000):
         path = directory / f'tk-sample-orders-{offset // 1000 + 1:03d}.xlsx'
         batch = orders[offset:offset + 1000]
-        task_name = url = None
         staging = path.with_suffix('.part.xlsx')
-        for attempt in range(1, 4):
-            try:
-                if task_name is None:
-                    task_name = _submit_sample_export(post, batch)
-                if url is None:
-                    url = _wait_sample_export(post, task_name)
-                    if url is None:
-                        task_name = None
-                        raise SourceUnavailable('ERP 样品订单下载任务失败')
-                staging.write_bytes(download(url))
-                _, rows = _all_export_rows(staging)
-                hits = candidates.intersection(batch, (row['订单编号'] for row in rows))
-                staging.replace(path)
-            except Exception as error:
-                # 留档失败只影响这一份文件；ERP 已返回的样品号仍可用于过滤。
-                if attempt < 3:
-                    continue
-                matched.update(candidates.intersection(batch))
-                exports.append({'status': 'failed', 'attempts': attempt, 'order_count': len(batch),
-                                'filter_source': 'erp_sample_list', **error_evidence(error)})
-            else:
-                matched.update(hits)
-                exports.append({'status': 'complete', 'attempts': attempt, 'order_count': len(batch),
-                                'file': str(path)})
-                break
+        archive = {'attempts': 0, 'order_count': len(batch)}
+        try:
+            url = _sample_export_url(post, batch)
+            rows = download(url, read=lambda get: _read_sample_workbook(get, staging, archive))
+            hits = candidates.intersection(batch, (row['订单编号'] for row in rows))
+            staging.replace(path)
+        except Exception as error:
+            # 留档失败只影响这一份文件；ERP 已返回的样品号仍可用于过滤。
+            matched.update(candidates.intersection(batch))
+            archive.update(status='failed', filter_source='erp_sample_list', **error_evidence(error))
+        else:
+            matched.update(hits)
+            archive.update(status='complete', file=str(path))
+        exports.append(archive)
     return sorted(matched), exports
 
 

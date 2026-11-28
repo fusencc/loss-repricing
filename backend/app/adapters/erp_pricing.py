@@ -160,7 +160,8 @@ class CaptureGroup(BaseModel):
     def finance_coverage(self, bloc, department=None, salesperson=None):
         ids = set(self.candidate_order_ids)
         row_ids = {row.orderid for row in self.rows}
-        list_known = self.list_complete and self.total == len(ids) == len(self.candidate_order_ids)
+        # ERP 分页总数会变动，财务覆盖按实际候选订单核对。
+        list_known = self.list_complete and len(ids) == len(self.candidate_order_ids)
         if bloc is None or not row_ids <= ids:
             return False, False
         outside = {row.orderid for row in self.rows if not self.row_in_scope(row, bloc, department, salesperson)}
@@ -617,7 +618,7 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
         if any(finance_coverage.get(source, (False, False)))
         and scope_matches and valid_observation_window and not capture.sample_only
     ]
-    issues, normalized, references = [], defaultdict(list), {}
+    issues, normalized, references = [], [], {}
     held_targets = set()
     shop_ids_by_name = defaultdict(set)
     if live is not None:
@@ -716,24 +717,19 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
                     "currency": line.loss.currency, "basis": line.loss.basis,
                 },
             }
-            normalized[line.mapping.key.identity()].append((row_id, order_id, sources, line))
+            normalized.append((row_id, order_id, sources, line))
 
     lines = []
-    for candidates in normalized.values():
-        blocked_first = live is not None and any(has_blocked_source(sources) for _, _, sources, _ in candidates)
-        for row_id, order_id, sources, line in candidates:
-            if line.mapping.key.target_identity() in held_targets:
-                _add_issue(issues, order_id, sources, "target_held", line)
-                continue
-            if live is not None:
-                # 同一明细只归入一个来源，原始来源全集保存在 references。
-                selected = next((source for source in sources if source.startswith('blocked_')), None)
-                if blocked_first and selected is None:
-                    references[row_id]['excluded_reason'] = 'sku_in_blocked_orders'
-                    continue
-                lines.append(_source_line(capture, order_id, selected or sources[0], row_id, line))
-            else:
-                lines.extend(_source_line(capture, order_id, source, row_id, line) for source in sources)
+    for row_id, order_id, sources, line in normalized:
+        if line.mapping.key.target_identity() in held_targets:
+            _add_issue(issues, order_id, sources, "target_held", line)
+            continue
+        if live is not None:
+            # 同一明细命中两组时归禁止发货，原始来源全集保存在 references。
+            source = next((source for source in sources if source.startswith('blocked_')), sources[0])
+            lines.append(_source_line(capture, order_id, source, row_id, line))
+        else:
+            lines.extend(_source_line(capture, order_id, source, row_id, line) for source in sources)
 
     if live_online is not None:
         issues.extend(live_online.issues)

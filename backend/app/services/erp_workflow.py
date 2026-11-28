@@ -192,12 +192,15 @@ def _evaluate_capture(settings, capture, *, replay, evidence=None, exports=None,
                       current_fx=None, headers=None, native=None, client=None, auth=None):
     capture_id = capture['capture_id']
     if not replay and _capture_shortcut(capture):
-        return {
+        result = {
             'capture_id': capture_id, 'department': capture['department'], 'mode': 'capture',
             'status': 'completed' if capture['capture_complete'] else 'needs_attention',
             'capture_complete': capture['capture_complete'], 'cleaning_status': capture.get('cleaning_status', 'saved'),
             'ready_prices': 0, 'execution_allowed': False,
         }
+        if not capture['capture_complete'] and current_fx is None:
+            result['fx_status'] = 'unavailable'
+        return result
     sales_ref = None
     sales = None
     native_ref = None

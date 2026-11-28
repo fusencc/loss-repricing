@@ -10,8 +10,34 @@ from app.adapters.normalization import money
 from app.adapters.sales_auth import ORIGIN, SalesAuth
 from app.adapters.sales_capture import _json_values
 from app.adapters.sales_platform_capture import _archive, ACTIVITY_PATH
+from app.adapters.sales_read import retry_sales_read
 from app.adapters.base import SourceUnavailable
 from app.services.erp_capture_store import write_json
+
+
+def _parent_batch(read, batch, offset, bloc):
+    matches = defaultdict(list)
+    page = 1
+    while True:
+        body = {'page': page, 'limit': 100, 'blocNames': [bloc], 'productIdStr': ' '.join(batch)}
+        value, observed = read(ACTIVITY_PATH, body, f'parents-{offset:05d}-{page}.json')
+        if value.get('code') != 0:
+            raise ValueError('批量父商品列表读取失败')
+        rows = value['data']
+        for row in rows:
+            product = row.get('productId')
+            if product in batch and row.get('bloc') == bloc:
+                matches[row.get('shopName'), product].append((row, observed))
+        # 漏页时尚不能判断同一店铺产品是否只出现一次。
+        if len(rows) < 100 or page * 100 >= value['count']:
+            return matches
+        page += 1
+
+
+def _failure_reason(error):
+    if isinstance(error, httpx.HTTPStatusError):
+        return f'HTTP {error.response.status_code}'
+    return str(error) if isinstance(error, (ValueError, SourceUnavailable)) else type(error).__name__
 
 
 def capture_batch_controls(settings, capture, targets, *, sales, client=None, auth=None, progress=None,
@@ -37,29 +63,33 @@ def capture_batch_controls(settings, capture, targets, *, sales, client=None, au
     client=client or httpx.Client(timeout=60,trust_env=False)
     auth=auth or SalesAuth(settings,client)
     parents=defaultdict(list)
+    parent_errors = {}
     ids=sorted({p for s,p in plans})
+
+    def read(path, body, filename):
+        response = retry_sales_read(lambda: client.post(
+            ORIGIN + path, json=body, headers=auth.collection_headers(), timeout=60))
+        auth.observe_collection_response(response)
+        observed = _archive(directory, result, response, filename, path, body)
+        return response.json(parse_float=Decimal), observed
+
     try:
         for offset in range(0,len(ids),50):
-            batch=ids[offset:offset+50];page=1
+            batch=ids[offset:offset+50]
             if progress:progress(f'批量读取父商品：{offset+1}-{min(offset+50,len(ids))}/{len(ids)}。')
-            while True:
-                body={'page':page,'limit':100,'blocNames':[settings.erp_capture_bloc],'productIdStr':' '.join(batch)}
-                response=client.post(ORIGIN+ACTIVITY_PATH,json=body,headers=auth.collection_headers(),timeout=60)
-                auth.observe_collection_response(response)
-                observed=_archive(directory,result,response,f'parents-{offset:05d}-{page}.json',ACTIVITY_PATH,body)
-                value=response.json(parse_float=Decimal)
-                if value.get('code')!=0:raise SourceUnavailable('批量父商品列表读取失败')
-                rows=value['data']
-                for row in rows:
-                    key=row.get('shopName'),row.get('productId')
-                    if key in plans and row.get('bloc')==settings.erp_capture_bloc:parents[key].append((row,observed))
-                if len(rows)<100 or page*100>=value['count']:break
-                page+=1
+            try:
+                parents.update(_parent_batch(read, batch, offset, settings.erp_capture_bloc))
+            except (SourceUnavailable, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as error:
+                stopped = isinstance(error, SourceUnavailable) or auth.stopped_http_status is not None
+                failed = ids[offset:] if stopped else batch
+                parent_errors.update(dict.fromkeys(failed, f'父商品列表：{_failure_reason(error)}'))
+                if stopped:
+                    break
         for number,(key,items) in enumerate(plans.items(),1):
             shop,product=key
             try:
                 parent,parent_observed=parents[key][0] if len(parents[key])==1 else (None,None)
-                if parent is None:raise ValueError('批量父商品归属不唯一')
+                if parent is None:raise ValueError(parent_errors.get(product, '批量父商品归属不唯一'))
                 rows=exported[key]
                 if len(rows)!=len(items) or {r['sellerSkuId'] for r in rows}!=items:
                     raise ValueError('批量导出子商品身份不唯一')
@@ -74,10 +104,7 @@ def capture_batch_controls(settings, capture, targets, *, sales, client=None, au
                         if progress:progress(f'补充海外仓成本明细：产品{number}/{len(plans)}。')
                         path='/Api/api-tiktok-sales/online/findProductVariants/'+quote(shop,safe='')+'/'+quote(product,safe='')
                         body={'shopName':shop,'productId':product}
-                        response=client.post(ORIGIN+path,json=body,headers=auth.collection_headers(),timeout=60)
-                        auth.observe_collection_response(response)
-                        _archive(directory,result,response,f'{number:05d}-variants.json',path,body)
-                        value=response.json(parse_float=Decimal)
+                        value, _ = read(path, body, f'{number:05d}-variants.json')
                         if value.get('resp_code')!=0:raise ValueError('海外仓明细读取失败')
                         raw=value['datas']
                     for row in raw:
@@ -99,8 +126,8 @@ def capture_batch_controls(settings, capture, targets, *, sales, client=None, au
                     'company_parent':_json_values(parent),'company_activity_locked':active,
                     'current_variants':_json_values(variants),'data':{'id':product,'skus':skus},
                     'observed_at':sales['completed_at'],'parent_observed_at':parent_observed,'ref':f'{source_id}/{number}'})
-            except (ValueError,KeyError,TypeError,httpx.HTTPError) as error:
-                result['issues'].append({'code':'batch_online_components_missing','erp_shop':shop,'product_id':product,'reason':str(error) if isinstance(error,ValueError) else type(error).__name__})
+            except (SourceUnavailable, ValueError, KeyError, TypeError, httpx.HTTPError) as error:
+                result['issues'].append({'code':'batch_online_components_missing','erp_shop':shop,'product_id':product,'reason':_failure_reason(error)})
             result['completed_at']=now()
             write_json(result['artifact_file'],result)
     finally:

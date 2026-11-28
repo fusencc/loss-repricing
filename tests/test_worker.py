@@ -1,10 +1,13 @@
 from datetime import datetime, timezone
+import json
+
 from app.config import Settings
 from app.db import Base, create_database
 from app.models import Job
 from app.adapters.base import SourceUnavailable
 from app.services.store import enqueue, update_settings
 from app.worker import Worker
+from test_erp_department_pricing import department_artifact  # noqa: F401
 
 
 class FakeService:
@@ -285,4 +288,71 @@ def test_daily_capture_keeps_completed_department_when_another_needs_retry(tmp_p
         assert job.state == 'queued'
         assert job.payload['department_batches'] == {'Tiktok五部': 'batch-5'}
     assert saved == ['Tiktok五部']
+    engine.dispose()
+
+
+def test_daily_capture_retries_when_fx_is_unavailable(tmp_path, monkeypatch, department_artifact):
+    from types import SimpleNamespace
+
+    from app.services import scheduled_departments
+    from app.services.execution import PricingService
+    from app.services.erp_workflow import _evaluate_capture
+
+    path, report, scope, day = department_artifact
+    path.write_text(json.dumps({key: value for key, value in report.items() if key != '_snapshot'}),
+                    encoding='utf-8')
+    department = scope['department']
+    empty = 'Tiktok五部'
+    incomplete = 'Tiktok十二部'
+    engine, factory, service = setup(tmp_path)
+    service.config = Settings(_env_file=None, runtime_dir=tmp_path)
+    service.factory = factory
+    service.adapter = SimpleNamespace(mode='live')
+    attempts = []
+    submitted = []
+    fx_available = False
+
+    def capture(config, *, on_department, departments_to_collect):
+        attempts.append(departments_to_collect)
+        for name in (empty, incomplete):
+            if name in departments_to_collect:
+                capture = {'department': name, 'capture_id': 'no-orders',
+                           'groups': [{'candidate_order_ids': []}], 'capture_complete': name == empty or fx_available}
+                on_department(_evaluate_capture(config, capture, replay=False,
+                                                current_fx={'date': day.isoformat()} if fx_available else None))
+        if fx_available:
+            on_department(dict(scope, status='completed', fx_status='saved', ready_prices=2))
+        else:
+            on_department(dict(scope, status='blocked', fx_status='unavailable', ready_prices=0))
+        return {'group_capture_id': scope['capture_id']}
+
+    def execute(self, job_id, prepared):
+        submitted.append(prepared.department)
+        return 'department-batch'
+
+    monkeypatch.setattr(scheduled_departments, 'ERP_DEPARTMENTS', (department, empty, incomplete))
+    monkeypatch.setattr(scheduled_departments, 'run_workflow', capture)
+    monkeypatch.setattr(PricingService, 'run_department_batch', execute)
+    job_id = enqueue(factory, 'run', {'date': day.isoformat()}, f'daily:{day.isoformat()}')
+    worker = Worker(factory, service)
+    now = datetime(day.year, day.month, day.day, 1, tzinfo=timezone.utc).timestamp()
+    worker.tick(now)
+    with factory() as session:
+        job = session.get(Job, job_id)
+        assert job.state == 'queued'
+        assert job.payload['empty_departments'] == [empty]
+        retry_at = job.lease_until
+    assert submitted == [] and retry_at >= now + 300
+
+    fx_available = True
+    path.write_text(json.dumps(report), encoding='utf-8')
+    worker.tick(retry_at - 1)
+    assert attempts == [(department, empty, incomplete)]
+    worker.tick(retry_at)
+    assert attempts == [(department, empty, incomplete), (department, incomplete)]
+    assert submitted == [department]
+    with factory() as session:
+        job = session.get(Job, job_id)
+        assert job.state == 'done' and job.batch_id == 'department-batch'
+        assert set(job.payload['empty_departments']) == {empty, incomplete}
     engine.dispose()

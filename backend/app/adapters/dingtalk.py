@@ -1,6 +1,7 @@
 """Fixed official DingTalk endpoints. Never persist/log raw responses, auth codes or exceptions."""
 import time
 import json
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 import httpx
 
@@ -9,6 +10,19 @@ OAPI = 'https://oapi.dingtalk.com/'
 SEND = 'https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend'
 RESULT = 'https://api.dingtalk.com/v1.0/robot/oToMessages/readStatus'
 USER = 'topapi/v2/user/getuserinfo'
+DEFAULT_RETRY_SECONDS = 30
+
+
+def _retry_after_seconds(response):
+    value = response.headers.get('Retry-After', '').strip()
+    if value:
+        try:
+            if value.isdecimal():
+                return int(value)
+            return max(0, parsedate_to_datetime(value).timestamp() - time.time())
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return DEFAULT_RETRY_SECONDS
 
 
 class DingTalkClient:
@@ -62,8 +76,14 @@ class DingTalkClient:
                 return {'state':'failed','error':'通知链接必须为不含凭证或查询参数的HTTPS地址'}
         try:
             token=self._token()
-        except Exception:
-            return {'state':'failed','error':'钉钉应用凭证获取失败，未提交消息'}
+        except Exception as exc:
+            failure = {'state': 'failed', 'error': '钉钉应用凭证获取失败，未提交消息'}
+            if isinstance(exc, httpx.HTTPStatusError):
+                if exc.response.is_server_error or exc.response.status_code == 429:
+                    failure['retry_after_seconds'] = _retry_after_seconds(exc.response)
+            elif isinstance(exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)):
+                failure['retry_after_seconds'] = DEFAULT_RETRY_SECONDS
+            return failure
         text = markdown + (f"\n\n[查看详情]({url})" if url else '')
         message = {'title': title[:100], 'text': text}
         # 沿用本机预算项目机器人单聊的请求和回执处理，使用本项目的应用凭据。
@@ -79,7 +99,8 @@ class DingTalkClient:
                 },
             )
         except (httpx.ConnectError, httpx.ConnectTimeout):
-            return {'state': 'failed', 'error': '连接发送接口失败，未发送消息'}
+            return {'state': 'failed', 'error': '连接发送接口失败，未发送消息',
+                    'retry_after_seconds': DEFAULT_RETRY_SECONDS}
         except Exception:
             return {'state': 'unknown', 'error': '发送响应未知，禁止自动重发'}
 
@@ -88,13 +109,20 @@ class DingTalkClient:
         try:
             result = response.json()
         except ValueError:
-            return {'state': 'unknown', 'error': '发送返回无法识别，需核查回执'}
+            result = None
         if not isinstance(result, dict):
-            return {'state': 'unknown', 'error': '发送返回无法识别，需核查回执'}
+            if response.status_code != 429:
+                return {'state': 'unknown', 'error': '发送返回无法识别，需核查回执'}
+            result = {}
         if result.get('invalidStaffIdList') or result.get('filteredStaffIdList'):
             return {'state': 'failed', 'error': '钉钉拒绝接收人，请核对绑定与应用范围'}
-        if response.status_code == 429 or result.get('flowControlledStaffIdList'):
-            return {'state': 'failed', 'error': '钉钉限流，消息未受理'}
+        controlled = result.get('flowControlledStaffIdList')
+        if response.status_code == 429 or controlled:
+            failure = {'state': 'failed', 'error': '钉钉限流，消息未受理'}
+            recipient_limited = response.is_success and isinstance(controlled, list) and userid in controlled
+            if response.status_code == 429 or recipient_limited:
+                failure['retry_after_seconds'] = _retry_after_seconds(response)
+            return failure
         if response.is_error:
             return {'state': 'failed', 'error': f'机器人接口明确拒绝消息，HTTP {response.status_code}'}
         key = result.get('processQueryKey')

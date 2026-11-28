@@ -52,7 +52,7 @@ class ErpPriceTransport:
         authorization['discount_percent_off'] = str(discount.decimal())
         adapter = self._single(execution_id, authorization)
         try:
-            previous = [str(row['id']) for row in adapter._logs()]
+            previous = [str(row['id']) for row in adapter._logs(before_upload=True)]
         except httpx.HTTPError as error:
             raise SourceUnavailable('提交前调价任务日志读取失败') from error
         return {'authorization': authorization, 'previous_log_ids': previous}

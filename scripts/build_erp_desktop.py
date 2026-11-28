@@ -29,10 +29,10 @@ def build(output):
             del lines[node.lineno-1:node.end_lineno]
     privacy=(ROOT/'backend/app/adapters/transport_privacy.py').read_text(encoding='utf-8')
     source = '# -*- coding: utf-8 -*-\n# 由项目 scripts/build_erp_desktop.py 生成；不依赖项目或WSL。\n'
-    source += 'import json\nfrom time import sleep\n' + privacy + '\n'
+    source += 'import json\nimport httpx\nfrom time import sleep\n' + privacy + '\n'
     source += definitions('backend/app/adapters/base.py',['SourceUnavailable'])+'\n'
     source += definitions('backend/app/adapters/erp_web.py',
-        ['ErpBusinessFailure', 'ErpAccountRateLimited', 'error_evidence', '_failure', 'retry_erp_read', 'safe_page_excerpt', 'BLOCKED_LIST_RETRY_DELAYS', 'WEB_BASE']) + '\n'
+        ['ErpResponseFormatError', 'ErpBusinessFailure', 'ErpAccountRateLimited', 'error_evidence', '_failure', 'retry_erp_read', 'safe_page_excerpt', 'BLOCKED_LIST_RETRY_DELAYS', 'WEB_BASE']) + '\n'
     source += definitions('backend/app/services/erp_capture_store.py',['_JSON_FORMAT', 'json_artifact_bytes', 'write_json', 'write_verified'])+'\n'
     source += ''.join(lines)+'\n'
     # 批量核心通过event_callback注入日志，独立文件采用入口内的标准库白名单记录器，

@@ -28,6 +28,7 @@ from fake_adapter import DemoAdapter
     (False, 'wrong_sku', 'unknown'), (True, 'no_new_task', 'unknown'),
     (False, 'pending_task', 'unknown'), (False, 'failed_task', 'rejected'),
     (False, 'changed_retail', 'accepted'), (False, 'logs_unavailable', 'blocked'),
+    (True, 'preflight_recovers', 'accepted'),
 ])
 def test_single_department_upload_and_task_only_lookup(tmp_path, monkeypatch, response_lost, readback, expected_status):
     now = datetime.now(timezone.utc)
@@ -57,9 +58,9 @@ def test_single_department_upload_and_task_only_lookup(tmp_path, monkeypatch, re
                 raise httpx.ReadTimeout('mock upload response lost', request=req)
             return httpx.Response(200, json={'resp_code': 0, 'resp_msg': '上传完成,'})
         if req.url.path.endswith('/operationLog/findByPage'):
-            if readback == 'logs_unavailable':
-                raise httpx.ReadTimeout('mock log read timeout', request=req)
             log_queries.append(json.loads(req.content))
+            if readback == 'logs_unavailable' or (readback == 'preflight_recovers' and len(log_queries) <= 2):
+                raise httpx.ReadTimeout('mock log read timeout', request=req)
             rows = [task | {'id': 'old'}]
             if sent and readback != 'no_new_task':
                 status = {'pending_task': 1, 'failed_task': 3}.get(readback, 2)
@@ -77,8 +78,11 @@ def test_single_department_upload_and_task_only_lookup(tmp_path, monkeypatch, re
             with pytest.raises(expected_error):
                 transport.prepare(execution_id, 'batch', day, shop, decision)
             assert not sent
+            assert len(log_queries) == 3
             return
         proof = transport.prepare(execution_id, 'batch', day, shop, decision)
+        if readback == 'preflight_recovers':
+            assert len(log_queries) == 3 and log_queries[0] == log_queries[1] == log_queries[2]
         assert proof['previous_log_ids'] == ['old'] and not sent
         assert live_reads == []  # 上传前只使用本轮算价证据，不再读取商品现态。
         decision.trace[ERP_UPLOAD_TRACE] = proof

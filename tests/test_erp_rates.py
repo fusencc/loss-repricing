@@ -63,6 +63,26 @@ def test_login_query_decimal_and_unknown_effective_date(caplog):
     assert '/innerOpen/' not in caplog.text
 
 
+@pytest.mark.parametrize('failure', ['503', 'connection'])
+def test_fx_retries_transient_read_once_using_same_token(failure):
+    calls = []
+
+    def handle(request):
+        calls.append(request.url.path)
+        if request.url.path.endswith('/login'):
+            return httpx.Response(200, json={'success': True, 'code': 200, 'data': {'token': 'test'}})
+        if len(calls) == 2:
+            if failure == 'connection':
+                raise httpx.ConnectError('unavailable', request=request)
+            return httpx.Response(503)
+        return httpx.Response(200, json=reply([{'currency': 'CNY', 'rate': 1}]))
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        result = query_erp_rates(config(), client=client)
+    assert result['rows'][0]['units_per_cny'] == '1'
+    assert len(calls) == 3 and calls[0] != calls[1] == calls[2]
+
+
 def test_bad_currency_does_not_hide_other_rates():
     rows = [{'currency': 'MYR', 'rate': '1.6225'}, {'currency': 'THB', 'rate': 0},
             {'currency': 'test', 'rate': 2}, {'currency': 'MYR', 'rate': 2},

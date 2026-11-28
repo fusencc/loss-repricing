@@ -145,18 +145,25 @@ def test_pre_submit_rechecks_official_log_and_only_blocks_positive(tmp_path,monk
         assert not claimed and held and held[0][2]==expected_status
 
 
-def test_failed_first_chunk_does_not_discard_second_chunk(tmp_path,monkeypatch):
+@pytest.mark.parametrize('status', [200, 503])
+def test_failed_first_chunk_does_not_discard_second_chunk(tmp_path,monkeypatch,status):
     monkeypatch.setattr(official_price_logs.SalesAuth,'get_token',lambda self:'token')
     keys=[KEY.model_copy(update={'item_id':f'I{i:03d}'}) for i in range(101)]
     calls=[]
     def handle(req):
         ids=json.loads(req.content)['sellerSkuIds'];calls.append(ids)
-        if len(ids)==100:return httpx.Response(503)
-        return httpx.Response(200,json={'resp_code':0,'datas':[{'sellerSkuId':ids[0],'count':0}]})
+        if len(ids) == 100 and len(calls) == 1:
+            raise httpx.ReadTimeout('temporary', request=req)
+        if len(ids) == 100 and (len(calls) == 2 or status == 503):
+            return httpx.Response(503)
+        return httpx.Response(200, json={'resp_code': 0, 'datas': [
+            {'sellerSkuId': item, 'count': 1 if len(ids) == 100 else 0} for item in ids]})
     result=official_price_logs.capture_recent_price_changes(Settings(_env_file=None,runtime_dir=tmp_path),keys,now=NOW,
         client=httpx.Client(transport=httpx.MockTransport(handle)))
-    assert [len(ids) for ids in calls]==[100,1]
-    assert result['records']['I000']=={'status':'transport_error','count':None}
+    assert [len(ids) for ids in calls] == [100, 100, 100, 1]
+    assert calls[0] == calls[1] == calls[2]
+    assert result['records']['I000'] == (
+        {'status': 'ok', 'count': 1} if status == 200 else {'status': 'transport_error', 'count': None})
     assert result['records']['I100']=={'status':'ok','count':0}
 
 

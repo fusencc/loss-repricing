@@ -1,6 +1,20 @@
-"""只读销售查询的单次同请求恢复；每个HTTP响应均先归档，不切换合同或旧数据。"""
+"""销售只读查询的同请求重试。"""
 from time import sleep
 import httpx
+
+
+def retry_sales_read(send, *, retries=1):
+    """只补读短暂的网络故障或服务端错误，最后的响应交给原调用方处理。"""
+    for _ in range(retries):
+        try:
+            response = send()
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
+            pass
+        else:
+            if not response.is_server_error:
+                return response
+        sleep(1)
+    return send()
 
 
 def read_response(send,archive,*,retry_events,stage):

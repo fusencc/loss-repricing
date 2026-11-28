@@ -54,19 +54,22 @@ def department(tmp_path, monkeypatch):
     engine.dispose()
 
 
-@pytest.mark.parametrize(('original', 'freight', 'expected_reason'), [
-    ('538.44', '545', '16.89'),
-    ('16.89', '545', '未高于原售价'),
-    ('538.44', None, '缺少商品 VAT 税率或跨境物流成本'),
+@pytest.mark.parametrize(('original', 'vat', 'freight', 'expected_status', 'expected_reason'), [
+    ('538.44', '0', '545', '不调价', '16.89'),
+    ('16.89', '0', '545', '不调价', '未高于原售价'),
+    ('538.44', '0', None, '待处理', '缺少商品 VAT 税率或跨境物流成本'),
+    ('538.44', None, '545', '待处理', '缺少商品 VAT 税率或跨境物流成本'),
 ])
-def test_department_skips_non_increase_before_history_or_upload(department, monkeypatch, original, freight, expected_reason):
+def test_department_skips_non_increase_before_history_or_upload(
+    department, monkeypatch, original, vat, freight, expected_status, expected_reason,
+):
     from dataclasses import replace
     from decimal import Decimal
 
     service, factory, prepared, _, checked, submitted = department
     decision, = prepared.decisions
     decision.upload_price = Decimal('561.89')
-    decision.trace['online_rows'][0].update(retail_price=original, sales_vat_percent='0',
+    decision.trace['online_rows'][0].update(retail_price=original, sales_vat_percent=vat,
                                            cross_border_logistics_cost=freight)
     identity = decision.key.identity()
     prepared.prices[identity] = replace(prepared.prices[identity], upload_price=decision.upload_price)
@@ -76,7 +79,8 @@ def test_department_skips_non_increase_before_history_or_upload(department, monk
     service.resume_department_batch(batch_id, prepared.day)
     with factory() as session:
         item = session.scalars(select(Item)).one()
-        assert item.status == '不调价' and expected_reason in item.reason
+        assert item.status == item.decision['status'] == expected_status
+        assert expected_reason in item.reason
         assert not item.decision['ready'] and session.scalar(select(Execution.id)) is None
     assert checked == submitted == []
 

@@ -50,7 +50,8 @@ def run_daily_departments(service, job, day):
         pending = {uploads.submit(execute, saved_id=batch_id): name for name, batch_id in saved.items()}
 
         def ready(scope):
-            if scope['status'] != 'failed':
+            # 汇率缺失的部门留给日任务重试，不能登记为空部门。
+            if scope['status'] != 'failed' and scope.get('fx_status') != 'unavailable':
                 pending[uploads.submit(execute, scope=dict(scope))] = scope['department']
 
         if collect:

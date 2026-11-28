@@ -8,7 +8,7 @@ export const recordsExcelMime = 'application/vnd.openxmlformats-officedocument.s
 const text = (value: string | null | undefined): Cell => value == null ? null : { type: String, value, format: '@' }
 const amount = (value: string | null | undefined): Cell => text(value == null ? value : formatDecimal(value))
 const headers = ['商品编码（SKU）', '商品ID', '产品ID', '店铺名称／编号', '站点', '平台', '一次毛利金额', '毛利币种',
-  '价格币种', '原营销价', '目标营销价', '上传税后价', '记录状态', '更新时间（北京时间）']
+  '价格币种', '原营销价', '目标营销价', '上传价格', '记录状态', '更新时间（北京时间）']
 const widths = [32, 28, 28, 32, 12, 16, 30, 12, 12, 30, 30, 30, 14, 25]
 const statusColumn = 12
 const headerCell = (value: string): Cell => ({ type: String, value, fontWeight: 'bold',

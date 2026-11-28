@@ -15,6 +15,7 @@ import httpx
 from app.adapters.base import SourceUnavailable
 from app.adapters.normalization import identity_text, money
 from app.adapters.sales_auth import SalesAuth, ORIGIN
+from app.adapters.sales_read import retry_sales_read
 from app.adapters.transport_privacy import private_request
 from app.domain.engine import BEIJING, SITE_CURRENCIES
 from app.domain.money import MoneyRatio
@@ -181,8 +182,9 @@ def capture_recent_price_changes(settings, keys, *, now=None, client=None, auth=
             try:
                 if settings.vendor_api_url.rstrip('/') != ORIGIN:
                     raise SourceUnavailable('官方日志来源地址未确认')
-                response = client.post(ORIGIN+COUNT_PATH,json=body,
-                    headers=auth.collection_headers(),timeout=40,follow_redirects=False)
+                response = retry_sales_read(lambda: client.post(
+                    ORIGIN + COUNT_PATH, json=body, headers=auth.collection_headers(),
+                    timeout=40, follow_redirects=False), retries=2)
                 auth.observe_collection_response(response)
                 query.update(http_status=response.status_code,response_sha256=sha256(response.content).hexdigest())
                 response.raise_for_status()

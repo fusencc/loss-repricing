@@ -174,7 +174,22 @@ def _evaluate(snapshot: Snapshot, now: datetime, batch_problem) -> list[Decision
                 row.key.sales_scope(row.main_sku) in conflicted_sales for row in chain(rows, states)
             ):
                 problem = ("conflicting_main_sku_sales", "共享主 SKU 的在线归属存在冲突")
-            results.append(_decide(snapshot, now, problem, key, rows, states, multi_line_orders, issues))
+
+            primary_rows, ordinary_rows = rows, []
+            if problem is None and snapshot.candidate_scope == "observed_erp_orders":
+                blocked_rows = [row for row in rows if row.source.startswith("blocked_")]
+                if blocked_rows:
+                    primary_rows = blocked_rows
+                    ordinary_rows = [row for row in rows if row.source.startswith("loss_")]
+
+            decision = _decide(snapshot, now, problem, key, primary_rows, states, multi_line_orders, issues)
+            if ordinary_rows and not decision.ready:
+                ordinary_decision = _decide(
+                    snapshot, now, problem, key, ordinary_rows, states, multi_line_orders, issues,
+                )
+                if ordinary_decision.ready:
+                    decision = ordinary_decision
+            results.append(decision)
     return results
 
 

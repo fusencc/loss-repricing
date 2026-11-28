@@ -20,7 +20,7 @@ from app.services.store import stamp, BEIJING
 logger = logging.getLogger(__name__)
 
 DETAIL_HEADERS = ('处理时间', '销售员', 'SKU', '商品ID', '产品ID', '店铺ID', '站点', '仓配',
-                  '状态', '原实际营销价', '目标实际营销价', '上传税后价', '币种', '处理说明')
+                  '状态', '原实际营销价', '目标实际营销价', '上传价', '币种', '处理说明')
 
 
 def _sheet(workbook, title, headers, rows):

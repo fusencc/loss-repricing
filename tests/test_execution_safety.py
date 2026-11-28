@@ -330,29 +330,44 @@ def test_mismatches_from_other_scope_do_not_count(safety_context, scope):
     assert settings_value(factory)["paused_sites"] == []
 
 
-def test_concurrent_mismatches_preserve_evidence_without_pausing(safety_context):
+def test_concurrent_reconcile_defers_other_mismatches_without_pausing(safety_context, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
+    from threading import Event
 
     factory, cfg, adapter, clock = safety_context
     service = PricingService(factory, adapter, cfg)
     service.run_batch("concurrent-mismatches")
-    originals = executions(factory)
+    first, *remaining = executions(factory)
     clock[0] += timedelta(minutes=1)
-    barrier = Barrier(3)
-    for original in originals:
+    for original in [first, *remaining]:
         adapter.results[original.id] = LookupResult("accepted", Decimal("12"), clock[0])
     lookup = adapter.lookup
-    def concurrent_lookup(*args):
-        result = lookup(*args)
-        barrier.wait(timeout=10)
-        return result
-    adapter.lookup = concurrent_lookup
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        list(pool.map(lambda original: service.reconcile(item_id=original.item_id), originals))
+    started, release = Event(), Event()
+
+    def blocked_lookup(execution_id, task_id, key):
+        if execution_id == first.id:
+            started.set()
+            assert release.wait(timeout=10)
+        return lookup(execution_id, task_id, key)
+
+    monkeypatch.setattr(adapter, "lookup", blocked_lookup)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        in_progress = pool.submit(service.reconcile, item_id=first.item_id)
+        try:
+            assert started.wait(timeout=10)
+            for original in remaining:
+                service.reconcile(item_id=original.item_id)
+            assert adapter.lookups == []
+        finally:
+            release.set()
+        in_progress.result()
+
+    assert adapter.lookups == [first.id]
+    for original in remaining:
+        service.reconcile(item_id=original.item_id)
     assert settings_value(factory)["paused_sites"] == []
     with factory() as session:
-        for original in originals:
+        for original in [first, *remaining]:
             assert session.get(Execution, original.id).state == "mismatch"
             assert session.get(VariantGuard, original.variant_id).execution_id == original.id
 

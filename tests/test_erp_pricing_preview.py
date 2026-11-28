@@ -822,8 +822,8 @@ def test_ambiguous_shop_ids_only_isolate_the_related_shop_targets(source_files):
 
 
 
-@pytest.mark.parametrize('first_margin,expected', [('-0.01', ['000001']), ('0', ['000002'])])
-def test_only_negative_blocked_orders_take_priority_for_same_online_sku(source_files, first_margin, expected):
+@pytest.mark.parametrize('first_margin,expected', [('-0.01', ['000001', '000002']), ('0', ['000002'])])
+def test_live_preparation_keeps_both_order_groups_for_same_sku(source_files, first_margin, expected):
     from app.adapters.erp_pricing import prepare_pricing
 
     capture, evidence = source_files

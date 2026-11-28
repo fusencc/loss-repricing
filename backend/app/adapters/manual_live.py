@@ -19,6 +19,7 @@ from app.adapters.excel import XLSX_MIME, price_upload_workbook
 from app.adapters.http import HttpAdapter, UPLOAD_PATH
 from app.adapters.normalization import money
 from app.adapters.sales_auth import ORIGIN, SalesAuth
+from app.adapters.sales_read import retry_sales_read
 from app.adapters.sales_capture import capture_sales_sources, _json_values
 from app.adapters.sales_platform_capture import capture_platform_controls
 from app.adapters.current_pricing_fees import capture_current_fees, refresh_daily_fees
@@ -108,11 +109,13 @@ class ManualLiveAdapter:
                 'manual_targets': [self.key.target_identity()] if valid else [],
                 'contract_scope': 'explicit_manual_single_sku', 'automatic_collection_ready': False}
 
-    def _request(self, method, path, **kwargs):
+    def _request(self, method, path, *, retry_read=False, **kwargs):
         context = private_request.set(True)
         try:
-            response = self.client.request(method, ORIGIN + path,
-                headers={'Authorization': 'Bearer ' + self.auth.get_token()}, **kwargs)
+            def send():
+                return self.client.request(method, ORIGIN + path,
+                    headers={'Authorization': 'Bearer ' + self.auth.get_token()}, **kwargs)
+            response = retry_sales_read(send, retries=2) if retry_read else send()
             response.raise_for_status()
             value = _json_values(response.json(parse_float=Decimal))
             # 只归档业务返回；请求头及凭据从不落盘。平台详情可能含敏感嵌套字段。
@@ -131,11 +134,11 @@ class ManualLiveAdapter:
             return value
         finally: private_request.reset(context)
 
-    def _logs(self, *, through=None):
+    def _logs(self, *, through=None, before_upload=False):
         a = self.authorization
         rows, total = [], None
         for page in range(1, 101):
-            value = self._request('POST', '/Api/api-tiktok-sales/operationLog/findByPage', json={
+            value = self._request('POST', '/Api/api-tiktok-sales/operationLog/findByPage', retry_read=before_upload, json={
                 'page': page, 'limit': 100, 'shopNames': a['shop_name'], 'productIds': self.key.product_id,
                 'createTimeStart': a['business_date'] + ' 00:00:00', 'createTimeEnd': (through or a['business_date']) + ' 23:59:59'})
             if value.get('resp_code') != 0: raise ValueError('操作日志读取失败')
@@ -222,7 +225,7 @@ class ManualLiveAdapter:
             fx_rate_unit='cny_per_currency', lines=[], online=[online], contracts=contracts, complete_sources=[],
             source_versions={'manual_contract': 'explicit-manual-ph-my-th-vn-20261125-v3', 'fixed_fees': fixed['config']['version'],
                              'authorization': a['id']})
-        self.previous_ids = [str(r['id']) for r in self._logs()]
+        self.previous_ids = [str(r['id']) for r in self._logs(before_upload=True)]
         write_verified(self.directory / 'latest-snapshot.json', self.snapshot.model_dump(mode='json'))
         return self.snapshot
 

@@ -68,7 +68,8 @@ def test_export_download_verifies_coverage_and_uses_original_headers(tmp_path):
             _export_file(client, auth, [first, '1234567890123456703'], '集团二部')
 
 
-def test_partial_export_keeps_variants_and_reports_only_missing_shop_product_pairs(tmp_path):
+@pytest.mark.parametrize('first_rate_status', [200, 503])
+def test_partial_export_keeps_variants_and_reports_only_missing_shop_product_pairs(tmp_path, first_rate_status):
     from io import BytesIO
 
     import httpx
@@ -90,8 +91,11 @@ def test_partial_export_keeps_variants_and_reports_only_missing_shop_product_pai
     book.save(buffer)
     book.close()
 
+    calls = []
+
     def route(request):
         path = request.url.path
+        calls.append(path)
         if path.endswith('/token'):
             return httpx.Response(200, json={'access_token': 'test', 'expires_in': 3600})
         if path == sales.EXPORT:
@@ -100,7 +104,10 @@ def test_partial_export_keeps_variants_and_reports_only_missing_shop_product_pai
             tasks = [{'id': '1', 'taskType': 1, 'status': 3, 'excelUrl': 'http://121.46.237.218:19110/export.xlsx'}]
             return httpx.Response(200, json={'resp_code': 0, 'datas': {'data': tasks}})
         if path == sales.CURRENCY_RATES:
-            return httpx.Response(200, json=[])
+            if calls.count(path) == 1 and first_rate_status == 503:
+                return httpx.Response(503)
+            return httpx.Response(200, json=[{'id': '1', 'name': 'CNY', 'rate': '1'},
+                                             {'id': '2', 'name': 'PHP', 'rate': '0.12'}])
         assert path == '/export.xlsx'
         return httpx.Response(200, content=buffer.getvalue())
 
@@ -113,6 +120,9 @@ def test_partial_export_keeps_variants_and_reports_only_missing_shop_product_pai
         result = sales.capture_sales_batch(settings, {'capture_id': 'test', 'groups': []}, candidates, scopes, client=client)
     assert [(v['shopName'], v['productId'], v['localSellerSku'], v['sellerSkuId']) for v in result['variants']] == [
         ('SHOPPH', found, 'A', 'IA'), ('SHOPPH', found, 'B', 'IB')]
+    assert {row['name']: row['rate'] for row in result['currency_rates']} == {'CNY': '1', 'PHP': '0.12'}
+    assert calls.count(sales.EXPORT) == calls.count('/export.xlsx') == 1
+    assert calls.count(sales.CURRENCY_RATES) == (2 if first_rate_status == 503 else 1)
     assert not result['acquisition_complete']
     assert result['issues'] == [
         {'code': 'sales_export_shop_product_missing', 'product_id': found, 'shop': 'OTHERPH'},

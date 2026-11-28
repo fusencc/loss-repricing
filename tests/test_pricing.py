@@ -104,6 +104,33 @@ def test_two_child_skus_have_separate_minimums():
     assert results["A"].ready and results["A"].status == "待处理"
 
 
+@pytest.mark.parametrize(
+    ("blocked_quantity", "selected_row_id", "source_row_ids", "upload_price"),
+    [
+        ("1", "B1", ["B1", "B2"], Decimal("10.50")),
+        ("0", "L1", ["L1", "L2"], Decimal("10.20")),
+    ],
+)
+def test_live_erp_prefers_ready_price_from_blocked_orders(
+    blocked_quantity, selected_row_id, source_row_ids, upload_price,
+):
+    variant = key()
+    rows = [
+        line(variant, row_id="L1", order_id="L1", basis="order", quantity="10", loss_amount="-2"),
+        line(variant, row_id="L2", order_id="L2", source="loss_pending", basis="order",
+             quantity="10", loss_amount="-3"),
+        line(variant, row_id="B1", order_id="B1", source="blocked_allocatable", basis="order",
+             quantity=blocked_quantity, loss_amount="-0.50"),
+        line(variant, row_id="B2", order_id="B2", source="blocked_pending", basis="order",
+             quantity=blocked_quantity, loss_amount="-0.80"),
+    ]
+    decision, = evaluate(snapshot(rows, [online(variant)], candidate_scope="observed_erp_orders"), NOW)
+    assert decision.ready
+    assert decision.selected_row_id == selected_row_id
+    assert decision.source_row_ids == source_row_ids
+    assert decision.upload_price == upload_price
+
+
 @pytest.mark.parametrize(("basis", "amount"), [("line", "-2"), ("order", "-2"), ("unit", "-1")])
 def test_loss_is_normalized_to_one_sellable_unit(basis, amount):
     result = single(line_fields={"basis": basis, "quantity": "2", "loss_amount": amount})

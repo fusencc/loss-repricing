@@ -13,7 +13,9 @@ from sqlalchemy import func, select, update, or_
 from sqlalchemy.exc import IntegrityError
 from app.db import transaction
 from app.models import Batch, Item, Execution, VariantGuard, Protection, Job
-from app.domain.types import Decision, VariantKey, FeeModel, OnlineState, ONLINE_PROFIT_MINIMUM_MARGIN
+from app.domain.types import (
+    Decision, DecisionStatus, VariantKey, FeeModel, OnlineState, ONLINE_PROFIT_MINIMUM_MARGIN,
+)
 from app.domain.engine import evaluate, allowed_error, snapshot_problem
 from app.domain.money import MoneyRatio
 from app.domain.price_reference import saved_price_limit
@@ -27,31 +29,32 @@ from app.services.coordination import automation_gate, lock_authorization
 from app.services.price_control import observe_prices, price_baseline, same_price, record_conflict, lock_control, verified_baseline
 
 
-def _increase_skip_reason(decision):
+def _increase_skip(decision: Decision) -> tuple[DecisionStatus, str] | None:
     """预计发给平台的金额必须高于本轮同一子商品的原售价。"""
     rows = decision.trace.get('online_rows', [])
     if len(rows) != 1 or rows[0].get('key') != decision.key.model_dump(mode='json'):
-        return '本轮缺少同一子商品的价格记录，无法确认调后售价'
+        return '不调价', '本轮缺少同一子商品的价格记录，无法确认调后售价'
     row = rows[0]
     if row.get('retail_price') is None or decision.upload_price is None:
-        return '本轮缺少原平台售价或上传价，无法确认调后售价'
+        return '不调价', '本轮缺少原平台售价或上传价，无法确认调后售价'
     original = Decimal(str(row['retail_price']))
     expected = MoneyRatio(decision.upload_price)
     if decision.upload_column == '税后价格':
         vat, freight = row.get('sales_vat_percent'), row.get('cross_border_logistics_cost')
         if vat is None or freight is None:
-            return '本轮缺少商品 VAT 税率或跨境物流成本，无法确认调后售价'
+            return '待处理', '本轮缺少商品 VAT 税率或跨境物流成本，无法确认调后售价'
         vat, freight = Decimal(str(vat)), Decimal(str(freight))
         if vat < 0 or freight < 0:
-            return '本轮商品 VAT 税率或跨境物流成本无效，无法确认调后售价'
+            return '不调价', '本轮商品 VAT 税率或跨境物流成本无效，无法确认调后售价'
         expected = expected / (MoneyRatio(Decimal(1)) + MoneyRatio(vat, Decimal(100))) - MoneyRatio(freight)
     elif decision.upload_column != '税前价格':
-        return '无法确认上传列的税价口径，无法确认调后售价'
+        return '不调价', '无法确认上传列的税价口径，无法确认调后售价'
     # 不靠不足一个货币单位的舍入差认定涨价。
     unit = Decimal(1) if row['currency'] == 'VND' else Decimal('0.01')
     amount = expected.round_to_step(unit, 'ROUND_DOWN') if expected.numerator > 0 else expected.decimal()
     if amount <= original:
-        return f"预计平台提交价 {amount:f} {row['currency']} 未高于原售价 {original:f} {row['currency']}"
+        reason = f"预计平台提交价 {amount:f} {row['currency']} 未高于原售价 {original:f} {row['currency']}"
+        return '不调价', reason
     return None
 
 
@@ -513,11 +516,12 @@ class PricingService:
             return
         manual_decrease = manual and decision.target_actual < decision.current_actual
         if self.adapter.mode == 'live' and not manual_decrease:
-            skip = _increase_skip_reason(decision)
-            if skip:
-                decision.ready, decision.status = False, '不调价'
-                decision.reason_code, decision.reason = 'platform_increase_unconfirmed', skip
-                self._hold(item_id, skip, decision.status, decision=decision)
+            skip = _increase_skip(decision)
+            if skip is not None:
+                status, reason = skip
+                decision.ready, decision.status = False, status
+                decision.reason_code, decision.reason = 'platform_increase_unconfirmed', reason
+                self._hold(item_id, reason, status, decision=decision)
                 return
         if self.adapter.mode == 'live' and not manual:
             try:
