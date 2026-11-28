@@ -215,3 +215,14 @@ test('an accepted receipt remains priced after a historical readback mismatch', 
   assert.equal(recordStatusLabel(item), '已提价')
   assert.equal(recordStateReason(item), '提价上传完成')
 })
+test('operator filters and summaries keep unknown results in the pending total', async () => {
+  const { sourceItemStatuses, itemDisplayStatus, displayStatusCount, recordDisplayStates } = await import('../src/records-model.ts')
+  assert.deepEqual(recordDisplayStates, ['已提价', '待处理', '不调价'])
+  assert.deepEqual(sourceItemStatuses?.['待处理'], ['待处理', '待核验'])
+  const counts = { '待处理': 3, '待核验': 2, '已提价': 8, '已核验': 1, '不调价': 4 }
+  assert.deepEqual(recordDisplayStates.map(label => displayStatusCount(counts, label)), [9, 5, 4])
+  assert.equal(displayStatusCount({}, '待处理'), 0)
+  for (const label of recordDisplayStates) {
+    for (const source of sourceItemStatuses[label]) assert.equal(itemDisplayStatus(source), label)
+  }
+})

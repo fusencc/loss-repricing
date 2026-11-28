@@ -77,14 +77,22 @@ def test_header_failed_batch_only_skips_current_orders(tmp_path, failure):
         (['O2'], 'rate_limited' if failure == 'rate' else 'access_denied')]
 
 
-def test_tk_sample_query_uses_native_filter_and_reads_all_pages():
+@pytest.mark.parametrize('page_count', [1, 2])
+def test_tk_sample_list_is_fetched_once_per_page(page_count):
     from app.adapters.erp_order_headers import capture_tk_sample_orders
+    settings = Settings(_env_file=None)
+    groups = [{'candidate_order_ids': [f'O{i}' for i in range(1500)]}]
     pages = []
+
     def post(path, body):
-        assert path == '/Api/order/list' and body['optimize2'] == 'tk_sample'
-        assert body['filter1value'].splitlines() == ['O1', 'O2', 'O3']
-        pages.append(body['page'])
-        return {'pages': 2, 'records': [{'orderid': f"O{body['page']}", 'sampleOrder': None}]}
-    groups = [{'candidate_order_ids': ['O3', 'O1']}, {'candidate_order_ids': ['O1', 'O2']}]
-    assert capture_tk_sample_orders(Settings(_env_file=None), groups, post) == ['O1', 'O2']
-    assert pages == [1, 2]
+        page = body['page']
+        assert path == '/Api/order/list'
+        assert body == {'page': page, 'limit': 1000, 'ptid': settings.erp_capture_platform_id,
+                        'blocs': settings.erp_capture_bloc, 'optimize2': 'tk_sample'}
+        pages.append(page)
+        return {'pages': page_count, 'records': [None, {}, {'orderid': 'OTHER'}, {'orderid': []},
+                                                  {'orderid': 'O1'}, {'orderid': f'O{page}'}]}
+
+    expected = [f'O{i}' for i in range(1, page_count + 1)]
+    assert capture_tk_sample_orders(settings, groups, post) == expected
+    assert pages == list(range(1, page_count + 1))

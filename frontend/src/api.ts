@@ -3,8 +3,7 @@ import axios from 'axios'
 
 export const api = axios.create({ baseURL: '/api', withCredentials: true, timeout: 20000 })
 
-export const statuses = ['不调价', '待处理', '待核验', '已提价', '已核验'] as const
-export type ItemStatus = typeof statuses[number]
+export type ItemStatus = '不调价' | '待处理' | '待核验' | '已提价' | '已核验'
 export type Identifier = string | number
 
 export interface SkuPriceReference {
@@ -136,10 +135,10 @@ export function statusType(status: ItemStatus) {
   return {
     不调价: 'info',
     待处理: 'warning',
-    待核验: 'primary',
+    待核验: 'warning',
     已提价: 'success',
     已核验: 'success',
-  }[status] as 'info' | 'warning' | 'primary' | 'success'
+  }[status] as 'info' | 'warning' | 'success'
 }
 
 export function modeLabel(mode: string) {
@@ -148,7 +147,7 @@ export function modeLabel(mode: string) {
 
 export function stateLabel(state: string) {
   return {
-    pending: '排队中', queued: '排队中', running: '运行中', pending_verification: '待核验', completed: '已完成',
+    pending: '排队中', queued: '排队中', running: '运行中', pending_verification: '提交结果待确认', completed: '已完成',
     succeeded: '已完成', success: '已完成', failed: '失败', error: '失败',
     cancelled: '已取消', done: '已完成',
     proposed: '等待提交', blocked: '等待处理', excluded: '不调价',

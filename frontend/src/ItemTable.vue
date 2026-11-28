@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { itemDisplayStatus } from './records-model'
 import type { Item } from './api'
 import { display, statusType, timeLabel } from './api'
 
@@ -29,7 +30,7 @@ function observedPrice(item: Item) {
       </template>
     </el-table-column>
     <el-table-column label="状态" width="100">
-      <template #default="{ row }"><el-tag :type="statusType(row.status)" effect="light">{{ row.status }}</el-tag></template>
+      <template #default="{ row }"><el-tag :type="statusType(row.status)" effect="light">{{ itemDisplayStatus(row.status) }}</el-tag></template>
     </el-table-column>
     <el-table-column v-if="showPrices" label="计算目标实际价" min-width="128">
       <template #default="{ row }">{{ priceLabel(row.decision?.target_actual, row) }}</template>

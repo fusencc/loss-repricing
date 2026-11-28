@@ -3,6 +3,7 @@ import { onUnmounted, ref, watch } from 'vue'
 import { ElPagination } from 'element-plus'
 import { api, errorMessage, modeLabel, timeLabel, type Notice, type Item, type ItemStatus } from './api'
 import ItemTable from './ItemTable.vue'
+import { displayStatusCount, recordDisplayStates } from './records-model'
 
 type NoticeHeader = Pick<Notice, 'id' | 'batch_id' | 'delivery_state' | 'synthetic' | 'ack_at' | 'created_at' | 'last_error'>
 interface NoticeDetail extends NoticeHeader {
@@ -35,7 +36,6 @@ const labels: Record<string, string> = {
   unknown: '投递结果未知',
   demo: '演示投递',
 }
-const itemStatuses: ItemStatus[] = ['待处理', '待核验', '已提价', '已核验', '不调价']
 
 async function load() {
   const version = ++requestVersion
@@ -125,7 +125,7 @@ onUnmounted(() => { ++requestVersion })
       <p v-if="detail.last_error" class="service-error">{{ detail.last_error }}</p>
       <p class="notice-statuses">
         <strong>关联商品 {{ detail.total }}</strong>
-        <span v-for="state in itemStatuses" :key="state">{{ state }} {{ detail.statuses[state] ?? 0 }}</span>
+        <span v-for="state in recordDisplayStates" :key="state">{{ state }} {{ displayStatusCount(detail.statuses, state) }}</span>
       </p>
       <ItemTable :items="detail.items" show-prices empty-text="暂无关联商品" @select="emit('select', $event)" />
       <ElPagination v-if="detail.total > pageSize" v-model:current-page="page"

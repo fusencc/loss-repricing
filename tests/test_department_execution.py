@@ -54,6 +54,33 @@ def department(tmp_path, monkeypatch):
     engine.dispose()
 
 
+@pytest.mark.parametrize(('original', 'freight', 'expected_reason'), [
+    ('538.44', '545', '16.89'),
+    ('16.89', '545', '未高于原售价'),
+    ('538.44', None, '缺少商品 VAT 税率或跨境物流成本'),
+])
+def test_department_skips_non_increase_before_history_or_upload(department, monkeypatch, original, freight, expected_reason):
+    from dataclasses import replace
+    from decimal import Decimal
+
+    service, factory, prepared, _, checked, submitted = department
+    decision, = prepared.decisions
+    decision.upload_price = Decimal('561.89')
+    decision.trace['online_rows'][0].update(retail_price=original, sales_vat_percent='0',
+                                           cross_border_logistics_cost=freight)
+    identity = decision.key.identity()
+    prepared.prices[identity] = replace(prepared.prices[identity], upload_price=decision.upload_price)
+    monkeypatch.setattr('app.services.execution.capture_recent_price_changes',
+                        lambda *args, **kwargs: pytest.fail('跳过的行不应发起查询'))
+    batch_id = service.run_department_batch('check-platform-price', prepared)
+    service.resume_department_batch(batch_id, prepared.day)
+    with factory() as session:
+        item = session.scalars(select(Item)).one()
+        assert item.status == '不调价' and expected_reason in item.reason
+        assert not item.decision['ready'] and session.scalar(select(Execution.id)) is None
+    assert checked == submitted == []
+
+
 def test_department_retry_preserves_original_intent_and_reconciles_task_result(department):
     service, factory, prepared, transport, checked, submitted = department
     batch_id = service.run_department_batch('initial', prepared)

@@ -5,11 +5,12 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import axios from 'axios'
 import * as dd from 'dingtalk-jsapi'
 import {
-  api, display, errorMessage, modeLabel, stateLabel, statuses, timeLabel,
-  type Batch, type Contracts, type ErpReconciliation, type Identifier, type Item, type ItemStatus,
+  api, display, errorMessage, modeLabel, stateLabel, timeLabel,
+  type Batch, type Contracts, type ErpReconciliation, type Identifier, type Item,
   type Job, type Overview, type Protection, type Settings,
 } from './api'
 import RecordsPage from './RecordsPage.vue'
+import { displayStatusCount, recordDisplayStates, sourceItemStatuses, type RecordDisplayState } from './records-model'
 import 'element-plus/theme-chalk/dark/css-vars.css'
 import ItemTable from './ItemTable.vue'
 import BatchSourceIssues from './BatchSourceIssues.vue'
@@ -28,7 +29,7 @@ const pages = [
   { id: 'records', label: '提价日志', icon: DataAnalysis, description: '按部门查看销售员及全部提价日志。' },
   { id: 'overview', label: '运行概览', icon: DataAnalysis, description: '查看当前环境、处理进度和最近批次。' },
   { id: 'batches', label: '运行批次', icon: Files, description: '按业务日期查看批次、商品结果和计算依据。' },
-  { id: 'exceptions', label: '异常处理', icon: Bell, description: '查看待处理和待核验商品，按需要重新评估。' },
+  { id: 'exceptions', label: '异常处理', icon: Bell, description: '查看待处理商品的原因和提交进度。' },
   { id: 'notifications', label: '通知收件箱', icon: Bell, description: '查看范围内通知，确认业务处理，区分投递与价格生效。' },
   { id: 'coordination', label: '账号与归属', icon: Lock, description: '配置独立账号、负责范围与自动托管授权。' },
   { id: 'settings', label: '运行配置', icon: Setting, description: '管理暂停开关、试点范围和定时检查。' },
@@ -77,7 +78,7 @@ const overview = ref<Overview | null>(null)
 const batches = ref<Batch[]>([])
 const activeBatch = ref<(Batch & { items: Item[] }) | null>(null)
 const items = ref<Item[]>([])
-const itemFilter = ref<ItemStatus | ''>('待处理')
+const itemFilter = ref<RecordDisplayState | ''>('待处理')
 const settings = ref<Settings | null>(null)
 const contracts = ref<Contracts | null>(null)
 const protections = ref<Protection[]>([])
@@ -109,10 +110,8 @@ const modeCopy = computed(() => ({
 }[mode.value] ?? '正在读取当前运行环境。'))
 const statusCards = [
   { label: '不调价', color: 'slate', hint: '按当前规则无需调价' },
-  { label: '待处理', color: 'amber', hint: '需补齐数据或重新评估' },
-  { label: '待核验', color: 'blue', hint: '等待逐行结果或有效价回读' },
+  { label: '待处理', color: 'amber', hint: '查看数据缺失、提交异常或结果待确认的商品' },
   { label: '已提价', color: 'teal', hint: '价格上传已受理，不代表有效价已核验' },
-  { label: '已核验', color: 'teal', hint: '有效价已完成核验' },
 ] as const
 
 const interceptor = api.interceptors.response.use(response => response, (error: unknown) => {
@@ -197,7 +196,7 @@ function navigate(target: Page) {
   if (page.value === target) return
   window.location.hash = target
 }
-function showStatus(status: ItemStatus) {
+function showStatus(status: RecordDisplayState) {
   itemFilter.value = status
   navigate('exceptions')
 }
@@ -223,6 +222,14 @@ async function loadOverview() {
   const { data } = await api.get<Overview>('/overview')
   if (username.value) overview.value = data
 }
+function loadFilteredItems() {
+  const params = new URLSearchParams()
+  if (itemFilter.value) {
+    for (const status of sourceItemStatuses[itemFilter.value]) params.append('status', status)
+  }
+  return api.get<Item[]>('/items', { params })
+}
+
 async function loadPage() {
   const currentRequest = ++pageRequest
   const targetPage = page.value
@@ -236,7 +243,7 @@ async function loadPage() {
       const { data } = await api.get<Batch[]>('/batches')
       if (currentRequest === pageRequest) batches.value = data
     } else if (targetPage === 'exceptions') {
-      const { data } = await api.get<Item[]>('/items', { params: { status: itemFilter.value || undefined } })
+      const { data } = await loadFilteredItems()
       if (currentRequest === pageRequest) items.value = data
     } else if (targetPage === 'settings') {
       const [configuration, readiness] = await Promise.all([
@@ -369,7 +376,7 @@ async function poll() {
   try {
     const currentRequest = pageRequest
     const filteredItems = page.value === 'exceptions' && !loading.value
-      ? api.get<Item[]>('/items', { params: { status: itemFilter.value || undefined } })
+      ? loadFilteredItems()
       : null
     const results = await Promise.allSettled([loadOverview(), filteredItems, checkJob()])
     if (currentRequest === pageRequest && username.value) {
@@ -499,7 +506,7 @@ onUnmounted(() => {
           <section class="stats" aria-label="商品处理状态">
             <button v-for="card in statusCards" :key="card.label" class="stat-card" type="button" @click="showStatus(card.label)">
               <span class="stat-label"><span :class="`stat-dot ${card.color}`"></span>{{ card.label }}<el-icon><ArrowRight /></el-icon></span>
-              <strong>{{ overview ? (overview.counts[card.label] ?? 0) : '—' }}</strong>
+              <strong>{{ overview ? displayStatusCount(overview.counts, card.label) : '—' }}</strong>
               <span class="stat-hint">{{ card.hint }}</span>
             </button>
           </section>
@@ -571,7 +578,7 @@ onUnmounted(() => {
             <label class="inline-filter"><span>处理状态</span>
               <el-select v-model="itemFilter" aria-label="处理状态">
                 <el-option label="全部状态" value="" />
-                <el-option v-for="status in statuses" :key="status" :label="status" :value="status" />
+                <el-option v-for="status in recordDisplayStates" :key="status" :label="status" :value="status" />
               </el-select>
             </label>
           </div>

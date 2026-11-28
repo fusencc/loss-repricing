@@ -46,7 +46,7 @@ class SyntheticAdapter:
             lines=lines, online=online,
             complete_sources=["loss_allocatable", "loss_pending", "blocked_allocatable", "blocked_pending"],
             contracts={"MY": dict(site="MY", verified=True, price_step="0.01", rounding="ROUND_HALF_UP",
-                                  upload_column="synthetic-price", version="synthetic-contract-v1", warehouses=["direct"])},
+                                  upload_column="税前价格", version="synthetic-contract-v1", warehouses=["direct"])},
             source_versions={"erp": "synthetic-v1"}))
 
     def submit(self, execution_id, decision):

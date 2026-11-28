@@ -178,6 +178,9 @@ class OnlineState(BaseModel):
     main_sku: StrictStr
     currency: StrictStr
     retail_price: FiniteDecimal
+    # 销售系统发往平台的 price.amount 使用税前口径。
+    sales_vat_percent: FiniteDecimal | None = None
+    cross_border_logistics_cost: FiniteDecimal | None = None
     # 没有活动折扣时来源须传 None。零元售价由引擎识别为异常数据。
     marketing_price: FiniteDecimal | None = None
     # 销售系统原始 OFF 百分数。营销实价可能已经舍入，仍作为当前成交价。

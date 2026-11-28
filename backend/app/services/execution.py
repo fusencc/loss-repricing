@@ -27,6 +27,34 @@ from app.services.coordination import automation_gate, lock_authorization
 from app.services.price_control import observe_prices, price_baseline, same_price, record_conflict, lock_control, verified_baseline
 
 
+def _increase_skip_reason(decision):
+    """预计发给平台的金额必须高于本轮同一子商品的原售价。"""
+    rows = decision.trace.get('online_rows', [])
+    if len(rows) != 1 or rows[0].get('key') != decision.key.model_dump(mode='json'):
+        return '本轮缺少同一子商品的价格记录，无法确认调后售价'
+    row = rows[0]
+    if row.get('retail_price') is None or decision.upload_price is None:
+        return '本轮缺少原平台售价或上传价，无法确认调后售价'
+    original = Decimal(str(row['retail_price']))
+    expected = MoneyRatio(decision.upload_price)
+    if decision.upload_column == '税后价格':
+        vat, freight = row.get('sales_vat_percent'), row.get('cross_border_logistics_cost')
+        if vat is None or freight is None:
+            return '本轮缺少商品 VAT 税率或跨境物流成本，无法确认调后售价'
+        vat, freight = Decimal(str(vat)), Decimal(str(freight))
+        if vat < 0 or freight < 0:
+            return '本轮商品 VAT 税率或跨境物流成本无效，无法确认调后售价'
+        expected = expected / (MoneyRatio(Decimal(1)) + MoneyRatio(vat, Decimal(100))) - MoneyRatio(freight)
+    elif decision.upload_column != '税前价格':
+        return '无法确认上传列的税价口径，无法确认调后售价'
+    # 不靠不足一个货币单位的舍入差认定涨价。
+    unit = Decimal(1) if row['currency'] == 'VND' else Decimal('0.01')
+    amount = expected.round_to_step(unit, 'ROUND_DOWN') if expected.numerator > 0 else expected.decimal()
+    if amount <= original:
+        return f"预计平台提交价 {amount:f} {row['currency']} 未高于原售价 {original:f} {row['currency']}"
+    return None
+
+
 class PricingService:
     def __init__(self, factory, adapter, settings):
         self.factory, self.adapter, self.config = factory, adapter, settings
@@ -483,6 +511,14 @@ class PricingService:
         if not allowed:
             self._hold(item_id, reason)
             return
+        manual_decrease = manual and decision.target_actual < decision.current_actual
+        if self.adapter.mode == 'live' and not manual_decrease:
+            skip = _increase_skip_reason(decision)
+            if skip:
+                decision.ready, decision.status = False, '不调价'
+                decision.reason_code, decision.reason = 'platform_increase_unconfirmed', skip
+                self._hold(item_id, skip, decision.status, decision=decision)
+                return
         if self.adapter.mode == 'live' and not manual:
             try:
                 connection = {}

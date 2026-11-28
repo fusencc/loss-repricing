@@ -46,6 +46,20 @@ export interface RecordData {
 export const recordDisplayStates = ['已提价', '待处理', '不调价'] as const
 export type RecordDisplayState = typeof recordDisplayStates[number]
 
+export const sourceItemStatuses: Record<RecordDisplayState, readonly ItemStatus[]> = {
+  已提价: ['已提价', '已核验'],
+  待处理: ['待处理', '待核验'],
+  不调价: ['不调价'],
+}
+
+export function itemDisplayStatus(status: ItemStatus): RecordDisplayState {
+  return recordDisplayStates.find(label => sourceItemStatuses[label].includes(status)) ?? '待处理'
+}
+
+export function displayStatusCount(counts: Partial<Record<ItemStatus, number>>, label: RecordDisplayState): number {
+  return sourceItemStatuses[label].reduce((total, status) => total + (counts[status] ?? 0), 0)
+}
+
 function emptyRecordStatusCounts(): Record<RecordDisplayState, number> {
   return { '已提价': 0, '待处理': 0, '不调价': 0 }
 }

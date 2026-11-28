@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from 'vue'
+import { itemDisplayStatus } from './records-model'
 import { isAxiosError } from 'axios'
 import { ElPagination } from 'element-plus'
 import { api, display, errorMessage, timeLabel, type ErpReconciliation, type Identifier, type Item } from './api'
@@ -282,7 +283,7 @@ function download() {
             <template #default="{ row }">{{ amount(row.upload_price, row.trace.station_currency) }}</template>
           </el-table-column>
           <el-table-column label="结果与原因" min-width="210">
-            <template #default="{ row }">{{ row.ready ? '算价通过' : row.status }} · {{ row.reason }}</template>
+            <template #default="{ row }">{{ row.ready ? '算价通过' : itemDisplayStatus(row.status) }} · {{ row.reason }}</template>
           </el-table-column>
         </el-table>
         <ElPagination v-if="report.decisions.length > pageSize" v-model:current-page="decisionPage"

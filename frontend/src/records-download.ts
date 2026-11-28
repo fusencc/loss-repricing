@@ -8,7 +8,7 @@ export const recordsExcelMime = 'application/vnd.openxmlformats-officedocument.s
 const text = (value: string | null | undefined): Cell => value == null ? null : { type: String, value, format: '@' }
 const amount = (value: string | null | undefined): Cell => text(value == null ? value : formatDecimal(value))
 const headers = ['商品编码（SKU）', '商品ID', '产品ID', '店铺名称／编号', '站点', '平台', '一次毛利金额', '毛利币种',
-  '价格币种', '原营销价', '目标营销价', '上传价格', '记录状态', '更新时间（北京时间）']
+  '价格币种', '原营销价', '目标营销价', '上传税后价', '记录状态', '更新时间（北京时间）']
 const widths = [32, 28, 28, 32, 12, 16, 30, 12, 12, 30, 30, 30, 14, 25]
 const statusColumn = 12
 const headerCell = (value: string): Cell => ({ type: String, value, fontWeight: 'bold',
@@ -36,7 +36,7 @@ export function sellerExcelFilename(name: string, range?: BusinessDateRange): st
 export async function createSellerExcel(group: SellerExport, department: string, range?: BusinessDateRange): Promise<Blob> {
   // 导出页面传入的记录，不另取数据或算价。
   // 编号与金额仍以文本写入，避免 Excel 截断长编号或大额金额。
-  // 上传价格不代表已生效价格；缺失留空、确证零保留。
+  // 上传税后价不代表已生效价格；缺失留空、确证零保留。
   const rows: SheetData = [headers.map(headerCell), ...group.items.map((item, index) => {
     const status = recordStatusLabel(item)
     const cells: Cell[] = [
@@ -65,7 +65,7 @@ export async function createSellerExcel(group: SellerExport, department: string,
     [text('销售员'), text(group.name)], [text('部门'), text(department)],
     [text('记录总数'), { type: Number, value: group.items.length }],
     [text('时间口径'), text('更新时间按北京时间显示；无法识别的时间保留来源文本。')],
-    [text('价格说明'), text('原营销价、目标营销价及上传价格均沿用已保存记录；上传价格不等于实际生效价。')],
+    [text('价格说明'), text('原营销价、目标营销价及上传税后价均沿用已保存记录；上传税后价不等于实际生效价。')],
     [text('币种说明'), text('一次毛利对应毛利币种；三列价格对应价格币种，保留标准币种代码。')],
     [text('精度说明'), text('商品编码、商品ID、产品ID和店铺编号按原文保存；金额四舍五入至最多两位小数，空白表示未记录。')],
     [text('数据范围'), text(range

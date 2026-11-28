@@ -13,7 +13,7 @@ from app.services import morning_log
 
 DAY = date(2026, 11, 25)
 HEADERS = ('处理时间', '销售员', 'SKU', '商品ID', '产品ID', '店铺ID', '站点', '仓配',
-           '状态', '原实际营销价', '目标实际营销价', '上传价', '币种', '处理说明')
+           '状态', '原实际营销价', '目标实际营销价', '上传税后价', '币种', '处理说明')
 
 
 def setup_log(tmp_path, monkeypatch):

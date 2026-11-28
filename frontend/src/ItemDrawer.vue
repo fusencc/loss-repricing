@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { itemDisplayStatus } from './records-model'
 import ItemCoordination from './ItemCoordination.vue'
 import SkuPriceReferenceView from './SkuPriceReference.vue'
 import { display, statusType, stateLabel, timeLabel, type Item, type SkuPriceReference, type PriceLimit } from './api'
@@ -84,7 +85,7 @@ const priceLimit = computed(() => {
             <h2>{{ item.key.sku }}</h2>
             <p class="muted">{{ item.reason || '—' }}</p>
           </div>
-          <el-tag :type="statusType(item.status)" effect="light">{{ item.status }}</el-tag>
+          <el-tag :type="statusType(item.status)" effect="light">{{ itemDisplayStatus(item.status) }}</el-tag>
         </div>
         <dl class="detail-grid">
           <div v-for="(label, key) in identity" :key="key"><dt>{{ label }}</dt><dd>{{ item.key[key] || '—' }}</dd></div>

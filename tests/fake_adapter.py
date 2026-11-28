@@ -53,6 +53,7 @@ class DemoAdapter:
                     basis="unit", source_ref=f"synthetic-v1/row-{index}-{repeat}"))
             online.append(OnlineState(key=key, main_sku=f"MAIN-{index}", currency=currency,
                 retail_price=price * 2, marketing_price=price,
+                sales_vat_percent=0, cross_border_logistics_cost=0,
                 fee_scope="normal",
                 profit_check=OnlineProfitCheck(overseas_stock="0",mode="direct",department="DEMO",
                     inventory_observed_at=now,source_ref="synthetic-online-profit-v1",

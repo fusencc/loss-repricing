@@ -43,9 +43,14 @@ def sources():
 
 def test_live_online_uses_actual_platform_price_explicit_activity_exact_fee_and_official_history():
     from app.adapters.live_online_preparation import prepare_online_states
-    c,t,s=sources();r=prepare_online_states(c,t,**s)
+    c,t,s=sources()
+    control = s['platform']['records'][0]
+    control['company_parent']['taxVatRate'] = '0'
+    control['current_variants'][0]['logisticsCost'] = '18.5'
+    r=prepare_online_states(c,t,**s)
     assert not r['issues'] and len(r['online'])==1
     state=r['online'][0]['state']
+    assert (state['sales_vat_percent'], state['cross_border_logistics_cost']) == ('0', '18.5')
     assert state['activity_locked'] is True and state['sellable'] is True
     assert state['history_known'] and state['recent_price_log']['count']==0
     assert state['protected'] is False and state['pending_submission'] is False

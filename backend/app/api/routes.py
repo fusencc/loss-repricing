@@ -232,15 +232,16 @@ def records(request: Request, department: str | None = Query(None, max_length=20
             raise HTTPException(404, str(exc)) from None
 
 @secured.get("/items")
-def items(request: Request, status: str | None = None, batch_id: str | None = None, actor=Depends(require_user)):
+def items(request: Request, status: list[str] | None = Query(default=None), batch_id: str | None = None, actor=Depends(require_user)):
+    selected = {value for value in status or () if value}
     with request.app.state.factory() as session:
         if batch_id:
             query = select(Item).where(Item.batch_id == batch_id).order_by(Item.updated_at.desc(), Item.id.desc())
-            if status:
-                query = query.where(Item.status == status)
+            if selected:
+                query = query.where(Item.status.in_(selected))
             rows = session.scalars(query).all()
         else:
-            rows = [row for row in current_items(session) if not status or row.status == status]
+            rows = [row for row in current_items(session) if not selected or row.status in selected]
         return [item_view(session,row,actor) for row in rows if can_view_item(session,actor,row)][:1000]
 
 

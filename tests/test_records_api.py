@@ -498,3 +498,17 @@ def test_recent_protection_reason_uses_saved_count_without_mutating_record(clien
     assert rows['i0']['reason'] == '近三天存在3条调价日志'
     with client.app.state.factory.begin() as session:
         assert session.get(Item, 'i0').reason == '近72小时已有官方调价记录，本轮不调价'
+
+def test_operator_status_filter_includes_both_pending_states(client):
+    with client.app.state.factory.begin() as session:
+        session.get(Item, 'i0').status = '待核验'
+
+    login = client.post('/api/auth/login', json={'username': 'admin', 'password': 'test-local-password'})
+    assert login.status_code == 200
+    unfiltered = client.get('/api/items', params={'status': ''})
+    assert {row['id'] for row in unfiltered.json()} == {'i0', 'i1', 'i2', 'i3'}
+    selected = [('status', '待处理'), ('status', '待核验')]
+    for scope, expected in [([], {'i0', 'i1', 'i2'}), ([('batch_id', 'b1')], {'i1'})]:
+        rows = client.get('/api/items', params=selected + scope)
+        assert rows.status_code == 200
+        assert {row['id'] for row in rows.json()} == expected

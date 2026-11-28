@@ -26,26 +26,23 @@ def candidate_order_request(capture):
 
 
 def capture_tk_sample_orders(settings, groups, post):
-    """按本轮候选订单号批查 ERP「TK样品订单」，覆盖较早创建的候选。"""
-    candidates = sorted({order for group in groups for order in group['candidate_order_ids']})
+    """直接读取 ERP 样品名单，只保留本轮候选中命中的订单号。"""
+    candidates = {order for group in groups for order in group['candidate_order_ids']}
+    if not candidates:
+        return []
+    filters = {'limit': 1000, 'ptid': settings.erp_capture_platform_id,
+               'blocs': settings.erp_capture_bloc, 'optimize2': 'tk_sample'}
     samples = set()
-    for start in range(0, len(candidates), 500):
-        batch = candidates[start:start + 500]
-        body = {'limit': len(batch), 'ptid': settings.erp_capture_platform_id,
-                'blocs': settings.erp_capture_bloc, 'optimize2': 'tk_sample',
-                'filter1': 'r.orderid', 'filter1value': '\n'.join(batch)}
-        page = 1
-        while True:
-            data = post(BLOCKED_LIST, dict(body, page=page))
-            records = data['records']
-            ids = {identity_text(row['orderid']) for row in records}
-            if not ids.issubset(batch):
-                raise SourceUnavailable('ERP样品查询返回了本批以外的订单')
-            samples.update(ids)
-            if page >= data['pages']:
-                break
-            page += 1
-    return sorted(samples)
+    page = 1
+    while True:
+        data = post(BLOCKED_LIST, dict(filters, page=page))
+        for row in data['records']:
+            order = row.get('orderid') if isinstance(row, dict) else None
+            if isinstance(order, str) and order in candidates:
+                samples.add(order)
+        if page >= data['pages']:
+            return sorted(samples)
+        page += 1
 
 
 def capture_order_headers(settings, capture, *, client=None, web_session=None, batch_size=1000, progress=None):
