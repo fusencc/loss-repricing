@@ -86,7 +86,8 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                 progress('阶段 1/2：按集团采集四类名单和订单财务表。')
             try:
                 raw = capture_erp_bulk(settings, progress=progress, web_session=web_session)
-                raw['tk_sample_order_ids'] = capture_tk_sample_orders(settings, raw['groups'], web_session[0])
+                raw['tk_sample_order_ids'], summary['tk_sample_exports'] = capture_tk_sample_orders(
+                    settings, raw['groups'], web_session, directory)
                 parent = save_capture(settings.runtime_dir, raw)
                 summary['tk_sample_orders'] = len(parent['tk_sample_order_ids'])
                 summary['group_capture_id'] = parent['capture_id']

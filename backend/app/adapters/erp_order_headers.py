@@ -3,10 +3,11 @@ from collections import defaultdict
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 from uuid import uuid4
 import httpx
 from app.adapters.base import SourceUnavailable
-from app.adapters.erp_bulk_capture import BLOCKED_LIST, _session
+from app.adapters.erp_bulk_capture import BLOCKED_LIST, EXPORT_POLL_LIMIT, ORDER_EXPORT, TASKS, _session
 from app.adapters.erp_web import error_evidence
 from app.adapters.normalization import identity_text
 from app.services.erp_capture_store import write_verified
@@ -25,24 +26,55 @@ def candidate_order_request(capture):
     return sorted(requested), issues
 
 
-def capture_tk_sample_orders(settings, groups, post):
-    """直接读取 ERP 样品名单，只保留本轮候选中命中的订单号。"""
-    candidates = {order for group in groups for order in group['candidate_order_ids']}
-    if not candidates:
-        return []
-    filters = {'limit': 1000, 'ptid': settings.erp_capture_platform_id,
-               'blocs': settings.erp_capture_bloc, 'optimize2': 'tk_sample'}
+def _download_sample_batch(post, download, orders, path):
+    response = post(ORDER_EXPORT, {'orderIdList': orders})
+    match = re.search(r'下载任务【([^】]+)】', response or '')
+    if not match:
+        raise SourceUnavailable('ERP 未返回样品订单下载任务名')
+    for _ in range(EXPORT_POLL_LIMIT):
+        data = post(TASKS, {'pageNum': 1, 'pageSize': 100, 'source': 'orderList'})
+        tasks = data['records'] if isinstance(data, dict) else data
+        task = next((row for row in tasks if row['fileName'] == match[1]
+                     and row['source'] == 'orderList'), None)
+        if task and task['status'] == 'success':
+            path.write_bytes(download(task['downloadUrl']))
+            return
+        if task and task['status'] in ('failed', 'failure', 'interrupted'):
+            raise SourceUnavailable('ERP 样品订单下载任务失败')
+    raise SourceUnavailable('等待 ERP 样品订单下载超时')
+
+
+def capture_tk_sample_orders(settings, groups, web_session, directory):
+    """按 ERP 样品标记识别本轮候选，按命中编号下载原始 Excel。"""
+    post, download = web_session
+    candidates = sorted({order for group in groups for order in group['candidate_order_ids']})
     samples = set()
-    page = 1
-    while True:
-        data = post(BLOCKED_LIST, dict(filters, page=page))
-        for row in data['records']:
-            order = row.get('orderid') if isinstance(row, dict) else None
-            if isinstance(order, str) and order in candidates:
-                samples.add(order)
-        if page >= data['pages']:
-            return sorted(samples)
-        page += 1
+    for offset in range(0, len(candidates), 500):
+        batch = candidates[offset:offset + 500]
+        filters = {'ptid': settings.erp_capture_platform_id, 'blocs': settings.erp_capture_bloc,
+                   'sampleOrder': '1', 'filter1': 'r.orderid', 'filter1value': '\n'.join(batch),
+                   'limit': len(batch)}
+        page = 1
+        while True:
+            data = post(BLOCKED_LIST, dict(filters, page=page))
+            samples.update(set(batch).intersection(row['orderid'] for row in data['records']))
+            if page >= data['pages']:
+                break
+            page += 1
+
+    # 网页按条件导出会丢失样品筛选。显式传订单号，且只以 ERP 样品检索命中决定排除。
+    orders = sorted(samples)
+    exports = []
+    for offset in range(0, len(orders), 1000):
+        path = directory / f'tk-sample-orders-{offset // 1000 + 1:03d}.xlsx'
+        batch = orders[offset:offset + 1000]
+        try:
+            _download_sample_batch(post, download, batch, path)
+        except (SourceUnavailable, httpx.HTTPError, OSError) as error:
+            exports.append({'status': 'failed', 'order_count': len(batch), **error_evidence(error)})
+        else:
+            exports.append({'status': 'complete', 'order_count': len(batch), 'file': str(path)})
+    return orders, exports
 
 
 def capture_order_headers(settings, capture, *, client=None, web_session=None, batch_size=1000, progress=None):

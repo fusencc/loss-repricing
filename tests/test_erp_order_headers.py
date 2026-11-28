@@ -77,22 +77,39 @@ def test_header_failed_batch_only_skips_current_orders(tmp_path, failure):
         (['O2'], 'rate_limited' if failure == 'rate' else 'access_denied')]
 
 
-@pytest.mark.parametrize('page_count', [1, 2])
-def test_tk_sample_list_is_fetched_once_per_page(page_count):
+@pytest.mark.parametrize('download_fails', [True, False])
+def test_sample_download_uses_only_matched_candidates(tmp_path, download_fails):
     from app.adapters.erp_order_headers import capture_tk_sample_orders
+    from app.adapters.erp_bulk_capture import BLOCKED_LIST, ORDER_EXPORT, TASKS
     settings = Settings(_env_file=None)
-    groups = [{'candidate_order_ids': [f'O{i}' for i in range(1500)]}]
-    pages = []
+    queried = []
+    exported = []
 
     def post(path, body):
-        page = body['page']
-        assert path == '/Api/order/list'
-        assert body == {'page': page, 'limit': 1000, 'ptid': settings.erp_capture_platform_id,
-                        'blocs': settings.erp_capture_bloc, 'optimize2': 'tk_sample'}
-        pages.append(page)
-        return {'pages': page_count, 'records': [None, {}, {'orderid': 'OTHER'}, {'orderid': []},
-                                                  {'orderid': 'O1'}, {'orderid': f'O{page}'}]}
+        if path == BLOCKED_LIST:
+            assert body['sampleOrder'] == '1' and 'status' not in body
+            assert body['ptid'] == settings.erp_capture_platform_id
+            assert body['blocs'] == settings.erp_capture_bloc
+            ids = body['filter1value'].splitlines()
+            queried.extend(ids)
+            return {'pages': 1, 'records': [{'orderid': x} for x in ids if x in ('O0', 'O9')]}
+        if path == ORDER_EXPORT:
+            exported.extend(body['orderIdList'])
+            return '下载任务【样品订单表】'
+        assert path == TASKS
+        return [{'fileName': '样品订单表', 'source': 'orderList', 'status': 'success', 'downloadUrl': 'sample'}]
 
-    expected = [f'O{i}' for i in range(1, page_count + 1)]
-    assert capture_tk_sample_orders(settings, groups, post) == expected
-    assert pages == list(range(1, page_count + 1))
+    ids = [f'O{i}' for i in range(550)]
+    groups = [{'candidate_order_ids': ids}, {'candidate_order_ids': ['O9']}]
+    def download(url):
+        if download_fails:
+            raise httpx.ReadTimeout('download timed out')
+        return b'workbook'
+
+    samples, exports = capture_tk_sample_orders(settings, groups, (post, download), tmp_path)
+    assert samples == ['O0', 'O9']
+    assert exports[0]['status'] == ('failed' if download_fails else 'complete')
+    assert sorted(queried) == sorted(ids)
+    assert exported == ['O0', 'O9']
+    if not download_fails:
+        assert (tmp_path / 'tk-sample-orders-001.xlsx').read_bytes() == b'workbook'
