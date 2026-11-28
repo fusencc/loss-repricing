@@ -77,8 +77,8 @@ def test_header_failed_batch_only_skips_current_orders(tmp_path, failure):
         (['O2'], 'rate_limited' if failure == 'rate' else 'access_denied')]
 
 
-@pytest.mark.parametrize('download_fails', [True, False])
-def test_daily_sample_workbook_is_downloaded_before_local_matching(tmp_path, download_fails):
+@pytest.mark.parametrize('failures', [0, 2, 3])
+def test_daily_sample_workbook_is_downloaded_before_local_matching(tmp_path, failures):
     from io import BytesIO
     from openpyxl import Workbook
     from app.adapters.erp_order_headers import capture_tk_sample_orders
@@ -102,8 +102,11 @@ def test_daily_sample_workbook_is_downloaded_before_local_matching(tmp_path, dow
         assert path == TASKS
         return [{'fileName': '样品订单表', 'source': 'orderList', 'status': 'success', 'downloadUrl': 'sample'}]
 
+    downloads = []
+
     def download(url):
-        if download_fails:
+        downloads.append(url)
+        if len(downloads) <= failures:
             raise httpx.ReadTimeout('download timed out')
         book = Workbook()
         book.active.append(['订单编号'])
@@ -114,13 +117,17 @@ def test_daily_sample_workbook_is_downloaded_before_local_matching(tmp_path, dow
         return file.getvalue()
 
     groups = [{'candidate_order_ids': ['O2', 'O4']}]
-    if download_fails:
-        with pytest.raises(httpx.ReadTimeout):
-            capture_tk_sample_orders(settings, groups, (post, download), tmp_path)
+    matched, files = capture_tk_sample_orders(settings, groups, (post, download), tmp_path)
+    assert matched == ['O2']
+    attempts = min(failures + 1, 3)
+    assert downloads == ['sample'] * attempts
+    assert files[0]['attempts'] == attempts
+    assert files[0]['order_count'] == 3
+    if failures == 3:
+        assert files[0]['status'] == 'failed'
+        assert files[0]['filter_source'] == 'erp_sample_list'
     else:
-        matched, files = capture_tk_sample_orders(settings, groups, (post, download), tmp_path)
-        assert matched == ['O2']
-        assert files == [{'status': 'complete', 'order_count': 3,
-                          'file': str(tmp_path / 'tk-sample-orders-001.xlsx')}]
+        assert files[0]['status'] == 'complete'
+        assert (tmp_path / 'tk-sample-orders-001.xlsx').is_file()
     assert pages == [1, 2]
     assert exports == [['O1', 'O2', 'O3']]
