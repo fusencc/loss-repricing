@@ -73,7 +73,7 @@ def test_split_actual_group_download_and_replay(tmp_path, partial):
     parent = collect(tmp_path, partial)
     originals = list(tmp_path.rglob('*.xlsx'))
     prior = deepcopy(parent)
-    captures, unresolved = department_captures(parent, bulk.ERP_DEPARTMENTS)
+    captures, unresolved = department_captures({**parent, 'tk_sample_order_ids': []}, bulk.ERP_DEPARTMENTS)
     assert parent == prior
     assert unresolved == ({'conflict': 'department_conflict', 'unknown': 'unknown_department',
                            'missing': 'missing_order_finance', 'failed-order': 'missing_order_finance'} if partial else {})
@@ -125,7 +125,7 @@ def test_partial_parent_batch_and_failed_source_keep_upstream_status(tmp_path):
     blocked.update(rows=[], batches=[], candidate_order_ids=[], list_complete=False, total=None,
                    stage='candidate_list_incomplete', error='模拟名单失败', failed_pages=[1])
     parent.update(capture_complete=False, selection_complete=False)
-    captures, unresolved = department_captures(parent, [A, B])
+    captures, unresolved = department_captures({**parent, 'tk_sample_order_ids': []}, [A, B])
     assert unresolved == {'not-returned': 'missing_order_finance'}
     a = captures[A]
     assert not a['capture_complete'] and a['groups'][2]['total'] is None
@@ -147,7 +147,7 @@ def test_department_archive_prices_with_offline_evidence(tmp_path):
             row['fields']['部门'] = A
     for item in evidence['online']:
         item['state']['profit_check']['department'] = A
-    children, unresolved = department_captures(parent, [A, B])
+    children, unresolved = department_captures({**parent, 'tk_sample_order_ids': []}, [A, B])
     assert not unresolved and children[B]['summary']['unique_orders'] == 0
     saved = save_capture(tmp_path, children[A])
     evidence['capture_id'] = saved['capture_id']
@@ -156,20 +156,12 @@ def test_department_archive_prices_with_offline_evidence(tmp_path):
     assert report['evaluation_complete_sources'] == list(bulk.SOURCES)
 
 
-@pytest.mark.parametrize("shipping", ["Global economy shipping_来赞宝", "Global standard shipping_来赞宝"])
-def test_sample_logistics_in_one_erp_export_excludes_order_from_every_department_source(tmp_path, shipping):
+def test_erp_sample_list_excludes_across_sources_and_keeps_lazanbao(tmp_path):
     parent = collect(tmp_path, partial=False, logistics={
-        "loss": {"shared": shipping, "a-only": "Global standard shipping"},
+        "loss": {"a-only": "Global standard shipping_来赞宝"},
     })
-    original = deepcopy(parent)
-    row = next(row for row in parent["groups"][0]["rows"] if row["orderid"] == "shared")
-    assert row["fields"].get("自选物流") == shipping
-
+    parent["tk_sample_order_ids"] = ["shared"]
     departments, unresolved = department_captures(parent, [A, B])
     assert not unresolved
-    assert parent == original
     assert set(departments[A]["observed_sources"]) == {"a-only"}
     assert set(departments[B]["observed_sources"]) == {"b-first"}
-    report = preview_pricing(save_capture(tmp_path, departments[A]))
-    assert report["summary"]["unique_orders"] == 1
-    assert "shared" not in report["references"]["order_finance"]

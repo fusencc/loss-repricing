@@ -102,7 +102,7 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
     def collect(settings, *, web_session, **kwargs):
         assert 'department' not in kwargs
         sessions.append(web_session)
-        return {'capture_id': 'group', 'capture_complete': True}
+        return {'capture_id': 'group', 'capture_complete': True, 'groups': []}
 
     def lookup(settings, capture, progress, session):
         sessions.append(session)
@@ -152,9 +152,9 @@ def test_clean_index_failure_does_not_block_saved_capture(tmp_path, monkeypatch)
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *args, **kwargs: {})
     monkeypatch.setattr(erp_workflow, 'query_current_erp_fx', lambda *a: {'ref': 'test-fx'})
     monkeypatch.setattr(erp_workflow, 'ERP_DEPARTMENTS', ('Tiktok一部',))
-    monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', lambda *args, **kwargs: {})
+    monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', lambda *args, **kwargs: {'groups': []})
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda *args: {
-        'capture_id': 'already-saved', 'capture_complete': True, 'cleaning_status': 'failed', 'groups': [],
+        'tk_sample_order_ids': [], 'capture_id': 'already-saved', 'capture_complete': True, 'cleaning_status': 'failed', 'groups': [],
         'department': 'Tiktok一部',
     })
 
@@ -253,7 +253,7 @@ def test_round_reuses_real_erp_and_sales_authentication_and_clock(tmp_path, monk
 
     def collect(settings, *, web_session, **kwargs):
         assert 'department' not in kwargs
-        return {'capture_id': 'parent', 'capture_complete': True}
+        return {'capture_id': 'parent', 'capture_complete': True, 'groups': []}
 
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, depts: ({
         d: {'capture_id': d, 'department': d, 'capture_complete': True, 'cleaning_status': 'saved',

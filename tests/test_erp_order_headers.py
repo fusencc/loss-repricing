@@ -75,3 +75,16 @@ def test_header_failed_batch_only_skips_current_orders(tmp_path, failure):
     assert set(result['orders']) == {'O1', 'O3'}
     assert [(i['order_ids'], i['error_kind']) for i in result['issues']] == [
         (['O2'], 'rate_limited' if failure == 'rate' else 'access_denied')]
+
+
+def test_tk_sample_query_uses_native_filter_and_reads_all_pages():
+    from app.adapters.erp_order_headers import capture_tk_sample_orders
+    pages = []
+    def post(path, body):
+        assert path == '/Api/order/list' and body['optimize2'] == 'tk_sample'
+        assert body['filter1value'].splitlines() == ['O1', 'O2', 'O3']
+        pages.append(body['page'])
+        return {'pages': 2, 'records': [{'orderid': f"O{body['page']}", 'sampleOrder': None}]}
+    groups = [{'candidate_order_ids': ['O3', 'O1']}, {'candidate_order_ids': ['O1', 'O2']}]
+    assert capture_tk_sample_orders(Settings(_env_file=None), groups, post) == ['O1', 'O2']
+    assert pages == [1, 2]

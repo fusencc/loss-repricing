@@ -55,11 +55,11 @@ def test_ready_department_dispatches_while_another_is_still_calculating(tmp_path
 
     monkeypatch.setattr(erp_workflow, 'ERP_DEPARTMENTS', (fast, slow))
     monkeypatch.setattr(scheduled_departments, 'ERP_DEPARTMENTS', (fast, slow))
-    monkeypatch.setattr(erp_workflow, '_session', lambda settings: nullcontext(object()))
+    monkeypatch.setattr(erp_workflow, '_session', lambda settings: nullcontext((None, None)))
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *a, **k: {})
     monkeypatch.setattr(erp_workflow, '_capture_round_fx', lambda settings: None)
     monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', lambda *a, **k: {
-        'capture_id': 'offline-group', 'capture_complete': True,
+        'groups': [], 'capture_id': 'offline-group', 'capture_complete': True,
     })
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda folder, capture: capture)
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, names: ({

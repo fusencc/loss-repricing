@@ -25,6 +25,29 @@ def candidate_order_request(capture):
     return sorted(requested), issues
 
 
+def capture_tk_sample_orders(settings, groups, post):
+    """按本轮候选订单号批查 ERP「TK样品订单」，覆盖较早创建的候选。"""
+    candidates = sorted({order for group in groups for order in group['candidate_order_ids']})
+    samples = set()
+    for start in range(0, len(candidates), 500):
+        batch = candidates[start:start + 500]
+        body = {'limit': len(batch), 'ptid': settings.erp_capture_platform_id,
+                'blocs': settings.erp_capture_bloc, 'optimize2': 'tk_sample',
+                'filter1': 'r.orderid', 'filter1value': '\n'.join(batch)}
+        page = 1
+        while True:
+            data = post(BLOCKED_LIST, dict(body, page=page))
+            records = data['records']
+            ids = {identity_text(row['orderid']) for row in records}
+            if not ids.issubset(batch):
+                raise SourceUnavailable('ERP样品查询返回了本批以外的订单')
+            samples.update(ids)
+            if page >= data['pages']:
+                break
+            page += 1
+    return sorted(samples)
+
+
 def capture_order_headers(settings, capture, *, client=None, web_session=None, batch_size=1000, progress=None):
     if type(batch_size) is not int or not 1 <= batch_size <= 1000:
         raise ValueError('订单归属每批须为1至1000')

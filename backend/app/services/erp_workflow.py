@@ -13,7 +13,7 @@ from app.adapters.erp_web import ErpAccountRateLimited
 from app.adapters.erp_rates import query_current_erp_fx
 from app.adapters.erp_detail_capture import capture_erp_details
 from app.adapters.erp_order_loss import prepare_order_losses
-from app.adapters.erp_order_headers import capture_order_headers
+from app.adapters.erp_order_headers import capture_order_headers, capture_tk_sample_orders
 from app.adapters.current_pricing_fees import capture_current_fees, refresh_daily_fees
 from app.adapters.sales_price_reference import capture_sku_price_references
 from app.adapters.erp_pricing import prepare_pricing
@@ -85,8 +85,10 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
             if progress:
                 progress('阶段 1/2：按集团采集四类名单和订单财务表。')
             try:
-                parent = save_capture(settings.runtime_dir, capture_erp_bulk(settings, progress=progress,
-                                                                            web_session=web_session))
+                raw = capture_erp_bulk(settings, progress=progress, web_session=web_session)
+                raw['tk_sample_order_ids'] = capture_tk_sample_orders(settings, raw['groups'], web_session[0])
+                parent = save_capture(settings.runtime_dir, raw)
+                summary['tk_sample_orders'] = len(parent['tk_sample_order_ids'])
                 summary['group_capture_id'] = parent['capture_id']
                 scoped, unassigned = department_captures(parent, ERP_DEPARTMENTS)
                 summary['unassigned_orders'] = unassigned
