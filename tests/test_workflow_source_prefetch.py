@@ -23,12 +23,17 @@ def test_rate_limited_partial_capture_prices_known_targets(tmp_path, monkeypatch
     platform = artifact('platform')
     fees = artifact('fees')
     history = artifact('local')
+
+    def batch_controls(settings, capture, targets, **kwargs):
+        assert targets == [{'erp_shop': 'shop', 'product_id': 'product', 'item_id': 'item'}]
+        assert kwargs['sales'] is sales
+        return platform
+
     monkeypatch.setattr(workflow, 'capture_sales_batch', lambda *a, **k: sales)
-    monkeypatch.setattr(workflow, 'capture_platform_controls', lambda *a, **k: platform)
+    monkeypatch.setattr(workflow, 'capture_batch_controls', batch_controls)
     monkeypatch.setattr(workflow, 'capture_current_fees', lambda *a, **k: fees)
     monkeypatch.setattr(workflow, 'capture_local_price_history', lambda *a, **k: history)
     monkeypatch.setattr(workflow, 'select_export_candidates', lambda *a: [])
-    monkeypatch.setattr(workflow, 'export_activity_hints', lambda *a: {})
     order = {'proofs': {'order': {'erp_sku': 'sku'}}, 'shop_scopes': {'order': {}}, 'summary': {}}
     monkeypatch.setattr(workflow, 'prepare_order_losses', lambda *a, **k: order)
     key = {'shop_id': 'shop', 'product_id': 'product', 'item_id': 'item'}
@@ -52,6 +57,7 @@ def test_rate_limited_partial_capture_prices_known_targets(tmp_path, monkeypatch
                                         headers=headers, native=native, daily_fees={})
     assert seen == [{'erp_shop': 'shop', 'erp_sku': 'sku', 'main_sku': 'main', 'key': key}]
     assert result['status'] == 'needs_attention' and result['ready_prices'] == 1
+    assert result['rate_limit_observed'] and result['platform_status'] == 'saved'
     assert result['global_issues'] == ['候选名单未取全']
     from app.services.erp_capture_store import write_json
 

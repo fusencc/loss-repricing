@@ -174,17 +174,25 @@ def test_current_items_keep_pending_execution_even_after_newer_blocked_record(cl
     source = RenamedSource(state.config.runtime_dir)
     service = PricingService(state.factory, source, state.config)
     enable(state.factory)
-    first = service.run_batch('unknown')
+    first = service.run_batch('accepted')
     source.suffix = '-renamed'
     second = service.run_batch('blocked')
-    rows = client.get('/api/items?status=待核验').json()
+    rows = client.get('/api/items?status=已提价').json()
     assert len(rows) == 7
-    assert all(row['batch_id'] == first and row['execution']['state'] in {'accepted', 'unknown'} for row in rows)
+    assert {row['batch_id'] for row in rows} == {first}
+    assert {(row['status'], row['execution']['state']) for row in rows} == {('已提价', 'accepted')}
     current = client.get('/api/items').json()
     assert len(current) == 15  # 最新8条，加上仍未核验的旧7条。
     assert all('target_id' in row for row in current)
+    blocked = [row for row in current
+               if row['batch_id'] == second and row['decision']['reason_code'] == 'pending_submission']
+    assert {row['target_id'] for row in blocked} == {row['target_id'] for row in rows}
+    assert all(row['status'] == '待处理' and row['execution'] is None for row in blocked)
     with state.factory() as session:
         assert session.get(Batch, second)
+        for row in rows:
+            assert session.get(VariantGuard, row['target_id']).execution_id == row['execution']['id']
+    assert source.calls == 7
 
 
 def migrate_legacy(factory):
@@ -497,8 +505,11 @@ def test_current_projection_keeps_multiple_pending_dependencies_until_all_resolv
     service.reconcile()
     rows = [row for row in client.get('/api/items').json() if row['key']['item_id'] == 'DEMO-I000']
     assert len(rows) == 2
-    assert any(row['id'] == alias_item_id and row['status'] == '待核验' for row in rows)
+    alias = next(row for row in rows if row['id'] == alias_item_id)
+    assert (alias['status'], alias['execution']['state']) == ('已提价', 'accepted')
     assert any(row['decision']['reason_code'] == 'pending_submission' for row in rows)
+    with state.factory() as session:
+        assert session.get(VariantGuard, alias['target_id']).execution_id == alias['execution']['id']
     assert source.calls == 7
 
 

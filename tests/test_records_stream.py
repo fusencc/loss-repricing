@@ -2,6 +2,8 @@
 import asyncio
 import json
 
+import pytest
+
 from app.models import Batch, Item, Execution
 from app.services.records_stream import records_payload, record_events
 from test_records_api import client  # 同一组隔离日志/归属样本。
@@ -33,7 +35,8 @@ def test_stream_emits_committed_upload_and_verification_before_batch_finishes(cl
                     created_at=item.updated_at, updated_at=item.updated_at))
             accepted = json.loads((await anext(stream)).removeprefix('data: '))
             row = next(row for row in accepted['items'] if row['id'] == 'i0')
-            assert row['status'] == '待核验'
+            assert (row['status'], row['execution']['state']) == ('已提价', 'accepted')
+            assert row['execution']['actual_price'] is None
             with factory.begin() as session:
                 item = session.get(Item, 'i0')
                 item.status, item.phase = '已核验', 'verified'
@@ -42,7 +45,9 @@ def test_stream_emits_committed_upload_and_verification_before_batch_finishes(cl
                 execution.state, execution.updated_at = 'verified', item.updated_at
                 execution.evidence = {'actual_price': '15.12', 'confirmed_at': item.updated_at}
             verified = json.loads((await anext(stream)).removeprefix('data: '))
-            assert next(row for row in verified['items'] if row['id'] == 'i0')['status'] == '已核验'
+            row = next(row for row in verified['items'] if row['id'] == 'i0')
+            assert (row['status'], row['execution']['state']) == ('已提价', 'verified')
+            assert row['execution']['actual_price'] == '15.12'
             with factory() as session:
                 assert session.get(Batch, 'b0').status == 'running'
             # 重连不依赖丢失事件，首帧直接是最新已保存状态。
@@ -136,10 +141,12 @@ def test_real_http_stream_delivers_changes_without_waiting_for_connection_close(
     assert not thread.is_alive()
 
 
-def test_standalone_live_stream_matches_poll_projection_and_display_bindings(client, tmp_path, monkeypatch):
+@pytest.mark.parametrize('batch_kind', ['roster', 'department'])
+def test_standalone_live_stream_matches_poll_projection_and_display_bindings(client, tmp_path, monkeypatch, batch_kind):
     from fastapi.testclient import TestClient
     from runpy import run_path
     from pathlib import Path
+    from types import SimpleNamespace
 
     with client.app.state.factory.begin() as session:
         session.get(Batch, 'b0').mode = 'live'
@@ -147,8 +154,11 @@ def test_standalone_live_stream_matches_poll_projection_and_display_bindings(cli
     binding = {'key': key, 'seller': {'id': None, 'name': '已确认展示归属'}}
     bindings = tmp_path / 'display.json'
     bindings.write_text(json.dumps([binding]), encoding='utf-8')
-    module = run_path(str(Path(__file__).resolve().parents[1] / 'deploy/serve-records-live.py'))
-    app = module['create_records_app'](tmp_path / 'records.db', bindings)
+    monkeypatch.setattr('app.config.get_settings', lambda: client.app.state.config)
+    create_app = run_path(str(Path(__file__).resolve().parents[1] / 'deploy/serve-records-live.py'))['create_records_app']
+    now = 100.0
+    monkeypatch.setitem(create_app.__globals__, 'time', SimpleNamespace(monotonic=lambda: now))
+    app = create_app(tmp_path / 'records.db', bindings)
     department = {'department': 'department:Tiktok一部'}
 
     async def first_frame(request, read_payload, initial):
@@ -165,9 +175,16 @@ def test_standalone_live_stream_matches_poll_projection_and_display_bindings(cli
         assert standalone.get('/api/records/stream', params={'department': '不存在'}).status_code == 404
         with client.app.state.factory.begin() as session:
             batch = session.get(Batch, 'b0')
-            batch.run_key = f'erp-roster:job:桂露:{batch.business_date}'
-            batch.snapshot = {'source_versions': {'erp_roster_salesperson': '桂露'}}
-        roster = standalone.get('/api/records', params=department).json()
-        assert roster['items'][0]['seller'] == {'id': 'erp-roster:桂露', 'name': '桂露'}
+            if batch_kind == 'roster':
+                batch.run_key = f'erp-roster:job:桂露:{batch.business_date}'
+                batch.snapshot = {'source_versions': {'erp_roster_salesperson': '桂露'}}
+            else:
+                batch.run_key = f'erp-department:{batch.business_date}:Tiktok一部'
+                item = session.get(Item, 'i0')
+                trace = dict(item.decision['trace'], erp_department={'department': 'Tiktok一部', 'salesperson': '桂露'})
+                item.decision = dict(item.decision, trace=trace)
+        now += 6
+        updated = standalone.get('/api/records', params=department).json()
+        assert updated['items'][0]['seller'] == {'id': 'erp:桂露', 'name': '桂露'}
         stream = standalone.get('/api/records/stream', params=department)
-        assert json.loads(stream.text.removeprefix('data: ')) == roster
+        assert json.loads(stream.text.removeprefix('data: ')) == updated
