@@ -49,8 +49,9 @@ def capture_tk_sample_orders(settings, groups, web_session, directory):
     post, download = web_session
     candidates = sorted({order for group in groups for order in group['candidate_order_ids']})
     samples = set()
-    for offset in range(0, len(candidates), 500):
-        batch = candidates[offset:offset + 500]
+    query_batch_size = 1000
+    for offset in range(0, len(candidates), query_batch_size):
+        batch = candidates[offset:offset + query_batch_size]
         filters = {'ptid': settings.erp_capture_platform_id, 'blocs': settings.erp_capture_bloc,
                    'sampleOrder': '1', 'filter1': 'r.orderid', 'filter1value': '\n'.join(batch),
                    'limit': len(batch)}

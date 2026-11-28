@@ -83,6 +83,7 @@ def test_sample_download_uses_only_matched_candidates(tmp_path, download_fails):
     from app.adapters.erp_bulk_capture import BLOCKED_LIST, ORDER_EXPORT, TASKS
     settings = Settings(_env_file=None)
     queried = []
+    batch_sizes = []
     exported = []
 
     def post(path, body):
@@ -91,6 +92,7 @@ def test_sample_download_uses_only_matched_candidates(tmp_path, download_fails):
             assert body['ptid'] == settings.erp_capture_platform_id
             assert body['blocs'] == settings.erp_capture_bloc
             ids = body['filter1value'].splitlines()
+            batch_sizes.append(len(ids))
             queried.extend(ids)
             return {'pages': 1, 'records': [{'orderid': x} for x in ids if x in ('O0', 'O9')]}
         if path == ORDER_EXPORT:
@@ -99,7 +101,7 @@ def test_sample_download_uses_only_matched_candidates(tmp_path, download_fails):
         assert path == TASKS
         return [{'fileName': '样品订单表', 'source': 'orderList', 'status': 'success', 'downloadUrl': 'sample'}]
 
-    ids = [f'O{i}' for i in range(550)]
+    ids = [f'O{i}' for i in range(1001)]
     groups = [{'candidate_order_ids': ids}, {'candidate_order_ids': ['O9']}]
     def download(url):
         if download_fails:
@@ -109,6 +111,7 @@ def test_sample_download_uses_only_matched_candidates(tmp_path, download_fails):
     samples, exports = capture_tk_sample_orders(settings, groups, (post, download), tmp_path)
     assert samples == ['O0', 'O9']
     assert exports[0]['status'] == ('failed' if download_fails else 'complete')
+    assert batch_sizes == [1000, 1]
     assert sorted(queried) == sorted(ids)
     assert exported == ['O0', 'O9']
     if not download_fails:
