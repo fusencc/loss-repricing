@@ -51,7 +51,7 @@ def capture_tk_sample_orders(settings, groups, web_session, directory):
     """下载本轮集团 TK 样品原表，在本地按订单号筛出候选中的样品。"""
     post, download = web_session
     filters = {'ptid': settings.erp_capture_platform_id, 'blocs': settings.erp_capture_bloc,
-               'sampleOrder': '1', 'limit': 1000}
+               'sampleOrder': '1', 'limit': 100}
     samples = set()
     page = 1
     while True:

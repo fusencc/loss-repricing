@@ -92,9 +92,9 @@ def test_daily_sample_workbook_is_downloaded_before_local_matching(tmp_path, fai
         if path == BLOCKED_LIST:
             page = body['page']
             assert body == {'sampleOrder': '1', 'ptid': settings.erp_capture_platform_id,
-                            'blocs': settings.erp_capture_bloc, 'limit': 1000, 'page': page}
+                            'blocs': settings.erp_capture_bloc, 'limit': 100, 'page': page}
             pages.append(page)
-            orders = ['O1', 'O2'] if page == 1 else ['O2', 'O3']
+            orders = [f'O{i:03d}' for i in range(100)] if page == 1 else ['O099', 'O100']
             return {'pages': 2, 'records': [{'orderid': order} for order in orders]}
         if path == ORDER_EXPORT:
             exports.append(body['orderIdList'])
@@ -116,13 +116,13 @@ def test_daily_sample_workbook_is_downloaded_before_local_matching(tmp_path, fai
         book.save(file)
         return file.getvalue()
 
-    groups = [{'candidate_order_ids': ['O2', 'O4']}]
+    groups = [{'candidate_order_ids': ['O002', 'O100', 'OTHER']}]
     matched, files = capture_tk_sample_orders(settings, groups, (post, download), tmp_path)
-    assert matched == ['O2']
+    assert matched == ['O002', 'O100']
     attempts = min(failures + 1, 3)
     assert downloads == ['sample'] * attempts
     assert files[0]['attempts'] == attempts
-    assert files[0]['order_count'] == 3
+    assert files[0]['order_count'] == 101
     if failures == 3:
         assert files[0]['status'] == 'failed'
         assert files[0]['filter_source'] == 'erp_sample_list'
@@ -130,4 +130,4 @@ def test_daily_sample_workbook_is_downloaded_before_local_matching(tmp_path, fai
         assert files[0]['status'] == 'complete'
         assert (tmp_path / 'tk-sample-orders-001.xlsx').is_file()
     assert pages == [1, 2]
-    assert exports == [['O1', 'O2', 'O3']]
+    assert exports == [[f'O{i:03d}' for i in range(101)]]
