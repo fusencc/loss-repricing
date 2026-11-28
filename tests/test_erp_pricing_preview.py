@@ -819,3 +819,24 @@ def test_ambiguous_shop_ids_only_isolate_the_related_shop_targets(source_files):
     assert [report['references']['lines'][rid]['order_id'] for rid in report['references']['retained_row_ids']] == ['000002']
     assert any(issue['order_id'] == '000001' and issue['code'] == 'mapping_shop_mismatch' for issue in report['issues'])
 
+
+
+@pytest.mark.parametrize('first_margin,expected', [('-0.01', ['000001']), ('0', ['000002'])])
+def test_only_negative_blocked_orders_take_priority_for_same_online_sku(source_files, first_margin, expected):
+    from app.adapters.erp_pricing import prepare_pricing
+
+    capture, evidence = source_files
+    capture['groups'] = [group for group in capture['groups'] if group['source'] != 'blocked_pending']
+    for group in capture['groups']:
+        for row in group['rows']:
+            if row['orderid'] == '000001':
+                row['fields']['修正一次毛利'] = first_margin
+    prep = live_scoped_preparation(capture, evidence)
+    mapping = prep['orders'][0]['lines'][0]['mapping']
+    prep['orders'][1]['lines'][0]['mapping'] = deepcopy(mapping)
+    for group in capture['groups']:
+        for row in group['rows']:
+            if row['orderid'] == '000002':
+                row['fields']['店铺'] = mapping['erp_shop']
+    refs = prepare_pricing(capture, order_preparation=prep).report['references']
+    assert [refs['lines'][rid]['order_id'] for rid in refs['retained_row_ids']] == expected

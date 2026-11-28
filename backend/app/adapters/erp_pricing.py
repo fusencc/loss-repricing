@@ -20,9 +20,13 @@ CAPTURE_VERSION = "erp-web-bulk-four-20261109"
 EVIDENCE_VERSION = "erp-pricing-evidence-v2"
 
 
+def has_blocked_source(sources):
+    return any(source.startswith("blocked_") for source in sources)
+
+
 def candidate_margin_limit(sources):
     """ERP 订单修正一次毛利的严格上界，单位为人民币。"""
-    return 0 if any(source.startswith("blocked_") for source in sources) else -1
+    return 0 if has_blocked_source(sources) else -1
 
 
 def decimal_text(value):
@@ -714,10 +718,17 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
             }
             normalized.append((row_id, order_id, sources, line))
 
+    blocked_skus = {
+        line.mapping.key.identity() for _, _, sources, line in normalized
+        if live is not None and has_blocked_source(sources) and line.loss.amount < 0
+    }
     lines = []
     for row_id, order_id, sources, line in normalized:
         if line.mapping.key.target_identity() in held_targets:
             _add_issue(issues, order_id, sources, "target_held", line)
+            continue
+        if line.mapping.key.identity() in blocked_skus and not has_blocked_source(sources):
+            references[row_id]['excluded_reason'] = 'sku_in_blocked_orders'
             continue
         lines.extend(_source_line(capture, order_id, source, row_id, line) for source in sources)
 
