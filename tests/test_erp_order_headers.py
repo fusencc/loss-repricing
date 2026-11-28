@@ -78,41 +78,49 @@ def test_header_failed_batch_only_skips_current_orders(tmp_path, failure):
 
 
 @pytest.mark.parametrize('download_fails', [True, False])
-def test_sample_download_uses_only_matched_candidates(tmp_path, download_fails):
+def test_daily_sample_workbook_is_downloaded_before_local_matching(tmp_path, download_fails):
+    from io import BytesIO
+    from openpyxl import Workbook
     from app.adapters.erp_order_headers import capture_tk_sample_orders
     from app.adapters.erp_bulk_capture import BLOCKED_LIST, ORDER_EXPORT, TASKS
+
     settings = Settings(_env_file=None)
-    queried = []
-    batch_sizes = []
-    exported = []
+    exports = []
+    pages = []
 
     def post(path, body):
         if path == BLOCKED_LIST:
-            assert body['sampleOrder'] == '1' and 'status' not in body
-            assert body['ptid'] == settings.erp_capture_platform_id
-            assert body['blocs'] == settings.erp_capture_bloc
-            ids = body['filter1value'].splitlines()
-            batch_sizes.append(len(ids))
-            queried.extend(ids)
-            return {'pages': 1, 'records': [{'orderid': x} for x in ids if x in ('O0', 'O9')]}
+            page = body['page']
+            assert body == {'sampleOrder': '1', 'ptid': settings.erp_capture_platform_id,
+                            'blocs': settings.erp_capture_bloc, 'limit': 1000, 'page': page}
+            pages.append(page)
+            orders = ['O1', 'O2'] if page == 1 else ['O2', 'O3']
+            return {'pages': 2, 'records': [{'orderid': order} for order in orders]}
         if path == ORDER_EXPORT:
-            exported.extend(body['orderIdList'])
+            exports.append(body['orderIdList'])
             return '下载任务【样品订单表】'
         assert path == TASKS
         return [{'fileName': '样品订单表', 'source': 'orderList', 'status': 'success', 'downloadUrl': 'sample'}]
 
-    ids = [f'O{i}' for i in range(1001)]
-    groups = [{'candidate_order_ids': ids}, {'candidate_order_ids': ['O9']}]
     def download(url):
         if download_fails:
             raise httpx.ReadTimeout('download timed out')
-        return b'workbook'
+        book = Workbook()
+        book.active.append(['订单编号'])
+        for order in exports[-1]:
+            book.active.append([order])
+        file = BytesIO()
+        book.save(file)
+        return file.getvalue()
 
-    samples, exports = capture_tk_sample_orders(settings, groups, (post, download), tmp_path)
-    assert samples == ['O0', 'O9']
-    assert exports[0]['status'] == ('failed' if download_fails else 'complete')
-    assert batch_sizes == [1000, 1]
-    assert sorted(queried) == sorted(ids)
-    assert exported == ['O0', 'O9']
-    if not download_fails:
-        assert (tmp_path / 'tk-sample-orders-001.xlsx').read_bytes() == b'workbook'
+    groups = [{'candidate_order_ids': ['O2', 'O4']}]
+    if download_fails:
+        with pytest.raises(httpx.ReadTimeout):
+            capture_tk_sample_orders(settings, groups, (post, download), tmp_path)
+    else:
+        matched, files = capture_tk_sample_orders(settings, groups, (post, download), tmp_path)
+        assert matched == ['O2']
+        assert files == [{'status': 'complete', 'order_count': 3,
+                          'file': str(tmp_path / 'tk-sample-orders-001.xlsx')}]
+    assert pages == [1, 2]
+    assert exports == [['O1', 'O2', 'O3']]

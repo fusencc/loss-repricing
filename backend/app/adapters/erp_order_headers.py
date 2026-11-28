@@ -7,7 +7,7 @@ import re
 from uuid import uuid4
 import httpx
 from app.adapters.base import SourceUnavailable
-from app.adapters.erp_bulk_capture import BLOCKED_LIST, EXPORT_POLL_LIMIT, ORDER_EXPORT, TASKS, _session
+from app.adapters.erp_bulk_capture import BLOCKED_LIST, EXPORT_POLL_LIMIT, ORDER_EXPORT, TASKS, _all_export_rows, _session
 from app.adapters.erp_web import error_evidence
 from app.adapters.normalization import identity_text
 from app.services.erp_capture_store import write_verified
@@ -45,37 +45,32 @@ def _download_sample_batch(post, download, orders, path):
 
 
 def capture_tk_sample_orders(settings, groups, web_session, directory):
-    """按 ERP 样品标记识别本轮候选，按命中编号下载原始 Excel。"""
+    """下载本轮集团 TK 样品原表，在本地按订单号筛出候选中的样品。"""
     post, download = web_session
-    candidates = sorted({order for group in groups for order in group['candidate_order_ids']})
+    filters = {'ptid': settings.erp_capture_platform_id, 'blocs': settings.erp_capture_bloc,
+               'sampleOrder': '1', 'limit': 1000}
     samples = set()
-    query_batch_size = 1000
-    for offset in range(0, len(candidates), query_batch_size):
-        batch = candidates[offset:offset + query_batch_size]
-        filters = {'ptid': settings.erp_capture_platform_id, 'blocs': settings.erp_capture_bloc,
-                   'sampleOrder': '1', 'filter1': 'r.orderid', 'filter1value': '\n'.join(batch),
-                   'limit': len(batch)}
-        page = 1
-        while True:
-            data = post(BLOCKED_LIST, dict(filters, page=page))
-            samples.update(set(batch).intersection(row['orderid'] for row in data['records']))
-            if page >= data['pages']:
-                break
-            page += 1
+    page = 1
+    while True:
+        data = post(BLOCKED_LIST, dict(filters, page=page))
+        samples.update(row['orderid'] for row in data['records'])
+        if page >= data['pages']:
+            break
+        page += 1
 
-    # 网页按条件导出会丢失样品筛选。显式传订单号，且只以 ERP 样品检索命中决定排除。
+    # ERP 网页的条件导出会丢失样品条件，按完整样品名单提交 Excel 导出。
     orders = sorted(samples)
     exports = []
+    candidates = {order for group in groups for order in group['candidate_order_ids']}
+    matched = set()
     for offset in range(0, len(orders), 1000):
         path = directory / f'tk-sample-orders-{offset // 1000 + 1:03d}.xlsx'
         batch = orders[offset:offset + 1000]
-        try:
-            _download_sample_batch(post, download, batch, path)
-        except (SourceUnavailable, httpx.HTTPError, OSError) as error:
-            exports.append({'status': 'failed', 'order_count': len(batch), **error_evidence(error)})
-        else:
-            exports.append({'status': 'complete', 'order_count': len(batch), 'file': str(path)})
-    return orders, exports
+        _download_sample_batch(post, download, batch, path)
+        _, rows = _all_export_rows(path)
+        matched.update(candidates.intersection(batch, (row['订单编号'] for row in rows)))
+        exports.append({'status': 'complete', 'order_count': len(batch), 'file': str(path)})
+    return sorted(matched), exports
 
 
 def capture_order_headers(settings, capture, *, client=None, web_session=None, batch_size=1000, progress=None):
