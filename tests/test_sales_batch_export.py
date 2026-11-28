@@ -7,10 +7,10 @@ def test_select_export_candidates_deduplicates_and_rejects_mixed_margin():
     def row(order, amount, product):
         return {'orderid': order, 'fields': {'修正一次毛利': amount, 'item ID': product}}
     capture = {'groups': [
-        {'candidate_order_ids': ['one', 'two', 'three'], 'rows': [
+        {'source': 'loss_allocatable', 'candidate_order_ids': ['one', 'two', 'three'], 'rows': [
             row('one', '-1', '12345678901'), row('two', '1', '12345678902'),
             row('three', '-2', '12345678903')]},
-        {'candidate_order_ids': ['one', 'three'], 'rows': [
+        {'source': 'blocked_allocatable', 'candidate_order_ids': ['one', 'three'], 'rows': [
             row('one', '-1', '12345678901'), row('three', '2', '12345678903')]},
     ]}
     assert select_export_candidates(capture, {'one', 'two', 'three'}) == {'one': ('12345678901',)}
@@ -227,6 +227,16 @@ def test_candidates_use_erp_corrected_first_margin_even_when_other_profit_fields
     fields = {'修正一次毛利': corrected_margin, '一次毛利': '10' if selected else '-10',
               '毛利': '10' if selected else '-10', '修正毛利': '10' if selected else '-10',
               'item ID': '12345678901'}
-    capture = {'groups': [{'rows': [{'orderid': 'O1', 'fields': fields}]}]}
+    capture = {'groups': [{'source': 'blocked_pending', 'rows': [{'orderid': 'O1', 'fields': fields}]}]}
     result = select_export_candidates(capture, {'O1'})
     assert result == ({'O1': ('12345678901',)} if selected else {})
+
+
+@pytest.mark.parametrize('source', ['loss_allocatable', 'loss_pending', 'blocked_allocatable', 'blocked_pending'])
+def test_export_candidate_strict_order_margin(source):
+    amounts = ['-1.01', '-1', '-0.01', '0']
+    rows = [{'orderid': amount, 'fields': {'修正一次毛利': amount, 'item ID': '12345678901'}}
+            for amount in amounts]
+    capture = {'groups': [{'source': source, 'rows': rows}]}
+    expected = amounts[:3] if source.startswith('blocked_') else amounts[:1]
+    assert set(select_export_candidates(capture, amounts)) == set(expected)

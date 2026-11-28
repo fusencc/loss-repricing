@@ -20,6 +20,11 @@ CAPTURE_VERSION = "erp-web-bulk-four-20261109"
 EVIDENCE_VERSION = "erp-pricing-evidence-v2"
 
 
+def candidate_margin_limit(sources):
+    """ERP 订单修正一次毛利的严格上界，单位为人民币。"""
+    return 0 if any(source.startswith("blocked_") for source in sources) else -1
+
+
 def decimal_text(value):
     # JSON 使用明文十进制字符串，禁止通过 float 或指数记法重建业务金额。
     if not isinstance(value, str) or len(value) > 80 or not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", value):
@@ -673,7 +678,8 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
         for line in order.lines:
             # 已核实的非亏损单不需要在线商品映射；未知财务或归属仍走异常检查。
             if (live is not None and order_problem is None and len(order.lines) == 1
-                    and line.loss is not None and line.loss.amount >= 0 and not line.loss.abnormal
+                    and line.loss is not None and line.loss.amount >= candidate_margin_limit(sources)
+                    and not line.loss.abnormal
                     and line.loss.allocation_reliable and line.loss.basis == 'order'):
                 continue
             if line.mapping is None or (shops and line.mapping.erp_shop not in shops):

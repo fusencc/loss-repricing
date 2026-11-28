@@ -15,6 +15,7 @@ import httpx
 from app.adapters.base import SourceUnavailable
 from app.adapters.erp_export_mapping import _product_ids, _text, _xlsx_rows
 from app.adapters.erp_order_loss import _number
+from app.adapters.erp_pricing import candidate_margin_limit
 from app.adapters.normalization import sku_text
 from app.adapters.sales_auth import COLLECTION_STOP_STATUSES, ORIGIN, SalesAuth
 from app.adapters.sales_capture import CURRENCY_RATES, _json_values
@@ -42,16 +43,16 @@ def select_export_candidates(capture, verified_orders):
     for group in capture['groups']:
         for row in group['rows']:
             if row['orderid'] in verified_orders:
-                observations[row['orderid']].append(row['fields'])
+                observations[row['orderid']].append((group['source'], row['fields']))
     candidates = {}
     for order, rows in observations.items():
         try:
-            values = {(_number(row.get('修正一次毛利')), _product_ids(row.get('item ID'))) for row in rows}
+            values = {(_number(row.get('修正一次毛利')), _product_ids(row.get('item ID'))) for _, row in rows}
         except ValueError:
             continue
         if len(values) == 1:
             margin, products = next(iter(values))
-            if margin < 0 and products:
+            if margin < candidate_margin_limit(source for source, _ in rows) and products:
                 candidates[order] = tuple(sorted(products))
     return candidates
 

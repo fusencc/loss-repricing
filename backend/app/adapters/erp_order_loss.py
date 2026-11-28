@@ -11,7 +11,7 @@ import json
 import re
 
 from app.adapters.erp_export_mapping import SUPPORTED_SITES, _product_ids, _text
-from app.adapters.erp_pricing import BulkCapture, MappedKey, OrderEvidence
+from app.adapters.erp_pricing import BulkCapture, MappedKey, OrderEvidence, candidate_margin_limit
 from app.adapters.normalization import sku_text
 from app.adapters.sales_contracts import SHOP_SITE_CONTRACT, site_from_shop_name
 from app.domain.engine import BEIJING
@@ -248,7 +248,7 @@ def prepare_order_losses(capture, native, sales=None, *, order_headers=None):
                     'main_sku':main_sku, 'ref':variant['export_ref'] if batch_export else
                     f'{sales["source_id"]}/products/{parent_index}/variants/{index}'})
         mapping = next(iter(mappings.values())) if len(mappings) == 1 else None
-        if mapping is None and amount < 0:
+        if mapping is None and amount < candidate_margin_limit(memberships[order]):
             issue(order, 'ambiguous_online_mapping' if len(mappings) > 1 else 'missing_same_warehouse_online_mapping')
         record_ref = f'{native["source_id"]}/same-sku-order/{order}'
         entry = OrderEvidence.model_validate({'order_id':order, 'details_complete':True, 'lines':[{
