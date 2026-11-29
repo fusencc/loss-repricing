@@ -53,8 +53,9 @@ def test_rate_limited_partial_capture_prices_known_targets(tmp_path, monkeypatch
     monkeypatch.setattr(workflow, 'save_capture_preview', lambda *a, **k: (final, 'digest'))
     monkeypatch.setattr(workflow, 'summarize_seller_candidates', lambda *a: {})
 
-    result = workflow._evaluate_capture(SimpleNamespace(runtime_dir=tmp_path), capture, replay=False,
-                                        headers=headers, native=native, daily_fees={})
+    evaluate = workflow._prepare_evaluation(SimpleNamespace(runtime_dir=tmp_path), capture, replay=False,
+                                            headers=headers, native=native, daily_fees={})
+    result = evaluate()
     assert seen == [{'erp_shop': 'shop', 'erp_sku': 'sku', 'main_sku': 'main', 'key': key}]
     assert result['status'] == 'needs_attention' and result['ready_prices'] == 1
     assert result['rate_limit_observed'] and result['platform_status'] == 'saved'
@@ -84,7 +85,8 @@ def test_in_memory_evaluation_archives_a_replayable_preview_without_intermediate
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, 'open', writes_only)
-        result = workflow._evaluate_capture(SimpleNamespace(runtime_dir=tmp_path), capture, replay=True, evidence=evidence)
+        evaluate = workflow._prepare_evaluation(SimpleNamespace(runtime_dir=tmp_path), capture, replay=True, evidence=evidence)
+        result = evaluate()
 
     report, digest = load_pricing_preview(tmp_path, capture['capture_id'], result['preview_id'])
     preview = tmp_path / 'erp-pricing-previews' / (result['preview_id'] + '.json')

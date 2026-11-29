@@ -29,10 +29,10 @@ def offline_http(monkeypatch):
     monkeypatch.setattr(httpx.Client, 'send', unexpected)
 
 
-def test_ready_department_dispatches_while_another_is_still_calculating(tmp_path, monkeypatch):
+def test_ready_department_dispatches_while_next_department_is_collecting(tmp_path, monkeypatch):
     fast, slow = 'Tiktok二十二部', 'Tiktok十二部'
     fast_upload_started = Event()
-    uploaded_during_slow_calculation, uploads = [], []
+    uploaded_during_slow_collection, uploads = [], []
     config = Settings(_env_file=None, runtime_dir=tmp_path, environment='development', adapter_mode='live',
                       database_url=f'sqlite:///{tmp_path / "schedule.db"}', live_history_database_url='',
                       live_submit_enabled=False, ding_enabled=False)
@@ -42,10 +42,10 @@ def test_ready_department_dispatches_while_another_is_still_calculating(tmp_path
     job_id = enqueue(factory, 'run', {'date': day.isoformat()}, 'offline-departments')
     service = SimpleNamespace(config=config, factory=factory, adapter=SimpleNamespace(mode='live'))
 
-    def evaluate(settings, capture, **kwargs):
+    def collect_sales(settings, capture, **kwargs):
         if capture['department'] == slow:
-            uploaded_during_slow_calculation.append(fast_upload_started.wait(3))
-        return {'status': 'completed', 'ready_prices': 1}
+            uploaded_during_slow_collection.append(fast_upload_started.wait(3))
+        return lambda: {'status': 'completed', 'ready_prices': 1}
 
     def upload(self, key, prepared):
         uploads.append(prepared)
@@ -68,7 +68,7 @@ def test_ready_department_dispatches_while_another_is_still_calculating(tmp_path
         for name in names
     }, {}))
     monkeypatch.setattr(erp_workflow, '_capture_erp_sources', lambda *a: (None, None))
-    monkeypatch.setattr(erp_workflow, '_evaluate_capture', evaluate)
+    monkeypatch.setattr(erp_workflow, '_prepare_evaluation', collect_sales)
     monkeypatch.setattr(erp_department_pricing, 'load_department_batch', lambda folder, day, scope: scope['department'])
     monkeypatch.setattr(PricingService, 'run_department_batch', upload)
 
@@ -78,7 +78,7 @@ def test_ready_department_dispatches_while_another_is_still_calculating(tmp_path
         scheduled_departments.run_daily_departments(service, job, day)
     finally:
         engine.dispose()
-    assert uploaded_during_slow_calculation == [True]
+    assert uploaded_during_slow_collection == [True]
     assert sorted(uploads) == sorted([fast, slow])
 
 

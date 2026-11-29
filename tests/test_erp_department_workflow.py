@@ -95,7 +95,8 @@ def test_department_finance_batches_follow_sources_without_seller_priority(tmp_p
     assert check_originals(capture)['failures'] == []
 
 
-def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monkeypatch):
+@pytest.mark.parametrize('failure_phase', ['erp', 'sales'])
+def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monkeypatch, failure_phase):
     attempted = []
     sessions = []
 
@@ -111,23 +112,38 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
     def lookup(settings, capture, progress, session):
         sessions.append(session)
         attempted.append(('lookup', capture['department']))
-        if capture['department'] == 'Tiktok五部':
+        if failure_phase == 'erp' and capture['department'] == 'Tiktok五部':
             raise RuntimeError('synthetic departmental lookup failure')
         return None, None
 
-    from threading import Barrier
+    from threading import Barrier, Event
     parallel = Barrier(3)
-    def evaluate(settings, capture, *, client, auth, **kwargs):
+    first_calculation_started = Event()
+
+    def collect_sales(settings, capture, *, client, auth, **kwargs):
+        name = capture['department']
+        attempted.append(('sales_start', name))
         summary_file, = tmp_path.glob('erp-workflows/*/result.json')
         department = next(row for row in json.loads(summary_file.read_text())['departments']
-                          if row['department'] == capture['department'])
+                          if row['department'] == name)
         assert department['status'] == 'processing'
-        parallel.wait(timeout=2)
-        attempted.append(('evaluate', capture['department']))
+        if name == 'Tiktok五部':
+            attempted.append(('sales_failed', name))
+            raise RuntimeError('synthetic departmental sales collection failure')
+        if name == 'Tiktok十二部':
+            assert first_calculation_started.wait(3)
         clients.append((client, auth))
-        if capture['capture_id'] == 'Tiktok一部':
-            return {'status': 'blocked', 'ready_prices': 0}
-        return {'status': 'completed', 'ready_prices': 1}
+        attempted.append(('sales_end', name))
+
+        def evaluate():
+            if name == 'Tiktok一部':
+                first_calculation_started.set()
+            parallel.wait(timeout=3)
+            if name == 'Tiktok一部':
+                return {'status': 'blocked', 'ready_prices': 0}
+            return {'status': 'completed', 'ready_prices': 1}
+
+        return evaluate
 
     clients = []
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *a, **k: {})
@@ -138,10 +154,16 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, depts: (
         {d: {'department': d, 'capture_id': d, 'capture_complete': True, 'cleaning_status': 'saved'} for d in depts}, {}))
     monkeypatch.setattr(erp_workflow, '_capture_erp_sources', lookup)
-    monkeypatch.setattr(erp_workflow, '_evaluate_capture', evaluate)
+    monkeypatch.setattr(erp_workflow, '_prepare_evaluation', collect_sales)
     result = erp_workflow.run_workflow(Settings(_env_file=None, runtime_dir=tmp_path))
-    assert attempted[:4] == [('lookup', d) for d in bulk.ERP_DEPARTMENTS]
-    assert sorted(attempted[4:]) == sorted(('evaluate', d) for d in bulk.ERP_DEPARTMENTS if d != 'Tiktok五部')
+    expected = [('lookup', d) for d in bulk.ERP_DEPARTMENTS]
+    for department in bulk.ERP_DEPARTMENTS:
+        if department == 'Tiktok五部':
+            if failure_phase == 'sales':
+                expected.extend([('sales_start', department), ('sales_failed', department)])
+        else:
+            expected.extend([('sales_start', department), ('sales_end', department)])
+    assert attempted == expected
     assert len(sessions) == 2 + len(bulk.ERP_DEPARTMENTS)
     assert [dept['status'] for dept in result['departments']] == ['blocked', 'failed', 'completed', 'completed']
     assert result['status'] == 'needs_attention'
@@ -279,20 +301,20 @@ def test_round_reuses_real_erp_and_sales_authentication_and_clock(tmp_path, monk
         d: {'capture_id': d, 'department': d, 'capture_complete': True, 'cleaning_status': 'saved',
             'groups': [{'candidate_order_ids': ['ORDER']}]} for d in depts}, {}))
 
-    def evaluate(settings, capture, *, headers, client, auth, **kwargs):
+    def collect_sales(settings, capture, *, headers, client, auth, **kwargs):
         assert headers['acquisition_complete']
         assert capture_recent_price_changes(settings,[key],client=client,auth=auth)['acquisition_complete']
         platform = capture_platform_controls(settings,capture,
             [{'erp_shop':'SHOPPH','product_id':'PRODUCT','item_id':'ITEM'}],client=client,auth=auth)
         assert platform['issues'][0]['code'] == 'company_activity_state_conflicting_or_missing'
-        return {'status':'completed','ready_prices':0}
+        return lambda: {'status':'completed','ready_prices':0}
 
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *a, **k: {})
     monkeypatch.setattr(erp_workflow, 'query_current_erp_fx', lambda *a: {'ref': 'test-fx'})
     monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', collect)
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda runtime, result: result)
     monkeypatch.setattr(erp_workflow, 'capture_erp_details', lambda *a, **k: None)
-    monkeypatch.setattr(erp_workflow, '_evaluate_capture', evaluate)
+    monkeypatch.setattr(erp_workflow, '_prepare_evaluation', collect_sales)
     settings = Settings(_env_file=None,runtime_dir=tmp_path,
                         erp_username='U',erp_password='P',vendor_username='U',vendor_password='P',
                         erp_capture_request_interval_seconds=16,sales_request_interval_seconds=2)

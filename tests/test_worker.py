@@ -296,7 +296,7 @@ def test_daily_capture_retries_when_fx_is_unavailable(tmp_path, monkeypatch, dep
 
     from app.services import scheduled_departments
     from app.services.execution import PricingService
-    from app.services.erp_workflow import _evaluate_capture
+    from app.services.erp_workflow import _prepare_evaluation
 
     path, report, scope, day = department_artifact
     path.write_text(json.dumps({key: value for key, value in report.items() if key != '_snapshot'}),
@@ -318,8 +318,9 @@ def test_daily_capture_retries_when_fx_is_unavailable(tmp_path, monkeypatch, dep
             if name in departments_to_collect:
                 capture = {'department': name, 'capture_id': 'no-orders',
                            'groups': [{'candidate_order_ids': []}], 'capture_complete': name == empty or fx_available}
-                on_department(_evaluate_capture(config, capture, replay=False,
-                                                current_fx={'date': day.isoformat()} if fx_available else None))
+                evaluate = _prepare_evaluation(config, capture, replay=False,
+                                               current_fx={'date': day.isoformat()} if fx_available else None)
+                on_department(evaluate())
         if fx_available:
             on_department(dict(scope, status='completed', fx_status='saved', ready_prices=2))
         else:

@@ -58,7 +58,8 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
     if capture_id is not None:
         rebuild_clean_capture(settings.runtime_dir, capture_id)
         capture = load_capture(settings.runtime_dir, capture_id)
-        return _evaluate_capture(settings, capture, replay=True, evidence=evidence, exports=exports, progress=progress)
+        evaluate = _prepare_evaluation(settings, capture, replay=True, evidence=evidence, exports=exports)
+        return evaluate()
     if evidence is not None or exports is not None:
         raise ValueError('补充文件只可用于明确指定采集编号的离线对账')
 
@@ -115,32 +116,44 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                     result.update(_workflow_failure(error, capture))
                 write_json(manifest, summary)
 
-        def evaluate_department(result):
-            department=result['department']
-            capture,headers,native=pending[department]
-            with httpx.Client(timeout=60,trust_env=False,follow_redirects=False) as department_client:
-                department_auth=SalesAuth(settings,department_client)
-                try:
-                    return _evaluate_capture(settings,capture,replay=False,progress=progress,
-                        headers=headers,native=native,daily_fees=daily_fees,current_fx=current_fx,
-                        client=department_client,auth=department_auth)
-                except Exception as error:
-                    return _workflow_failure(error,capture)
+        def collect_sales(capture, headers, native):
+            with httpx.Client(timeout=60, trust_env=False, follow_redirects=False) as department_client:
+                department_auth = SalesAuth(settings, department_client)
+                return _prepare_evaluation(settings, capture, replay=False, progress=progress,
+                    headers=headers, native=native, daily_fees=daily_fees, current_fx=current_fx,
+                    client=department_client, auth=department_auth)
 
-        with ThreadPoolExecutor(max_workers=len(ERP_DEPARTMENTS)) as pool:
+        def evaluate_department(capture, collected):
+            try:
+                evaluate = collected.result()
+                return evaluate()
+            except Exception as error:
+                return _workflow_failure(error, capture)
+
+        # 销售导出共用任务列表；部门按顺序取数，取完后本地算价不必等待下一部门。
+        with (
+            ThreadPoolExecutor(max_workers=1) as sales_pool,
+            ThreadPoolExecutor(max_workers=len(ERP_DEPARTMENTS)) as pool,
+        ):
             ready = [result for result in departments if result['department'] in pending]
             for result in ready:
                 result['status'] = 'processing'
             if ready:
                 write_json(manifest, summary)
-            futures = {pool.submit(evaluate_department, result): result for result in ready}
+            futures = {}
+            for result in ready:
+                capture, headers, native = pending[result['department']]
+                collected = sales_pool.submit(collect_sales, capture, headers, native)
+                futures[pool.submit(evaluate_department, capture, collected)] = result
             for future in as_completed(futures):
-                result=futures[future]
+                result = futures[future]
                 result.update(future.result())
-                summary['ready_prices']+=result['ready_prices']
-                write_json(manifest,summary)
-                if on_department:on_department(result)
-                if progress:progress(f"{result['department']} 处理结果：{result['status']}。")
+                summary['ready_prices'] += result['ready_prices']
+                write_json(manifest, summary)
+                if on_department:
+                    on_department(result)
+                if progress:
+                    progress(f"{result['department']} 处理结果：{result['status']}。")
 
     if parent['capture_complete'] and not unassigned and all(d['status'] == 'completed' for d in departments):
         summary['status'] = 'completed'
@@ -188,8 +201,9 @@ def _capture_erp_sources(settings, capture, progress, web_session):
     return headers, native
 
 
-def _evaluate_capture(settings, capture, *, replay, evidence=None, exports=None, progress=None, daily_fees=None,
-                      current_fx=None, headers=None, native=None, client=None, auth=None):
+def _prepare_evaluation(settings, capture, *, replay, evidence=None, exports=None, progress=None, daily_fees=None,
+                        current_fx=None, headers=None, native=None, client=None, auth=None):
+    """取完销售数据后，返回只依赖本地数据的算价工作。"""
     capture_id = capture['capture_id']
     if not replay and _capture_shortcut(capture):
         result = {
@@ -200,7 +214,7 @@ def _evaluate_capture(settings, capture, *, replay, evidence=None, exports=None,
         }
         if not capture['capture_complete'] and current_fx is None:
             result['fx_status'] = 'unavailable'
-        return result
+        return lambda: result
     sales_ref = None
     sales = None
     native_ref = None
@@ -213,7 +227,7 @@ def _evaluate_capture(settings, capture, *, replay, evidence=None, exports=None,
     fixed_fees = None
     fixed_fees_ref = None
     order_preparation = None
-    online_preparation = None
+    price_references = None
     platform = None
     pricing_targets = []
     history_filter = []
@@ -283,62 +297,68 @@ def _evaluate_capture(settings, capture, *, replay, evidence=None, exports=None,
             # 参考不属于核心来源合同；其issues不合入在线准备或待处理清单。
             price_references = capture_sku_price_references(settings,capture,pricing_targets,
                 platform=platform,progress=progress,client=client,auth=auth)
-            online_preparation = prepare_online_states(capture,pricing_targets,sales=sales,
-                platform=platform,local_history=local_history,fixed_fees=fixed_fees,
-                official_history=official_history,price_references=price_references)
-    report, digest = save_capture_preview(settings.runtime_dir, capture, evidence, exports=exports,
-        current_fx=current_fx, sales_source=sales_ref, native_source=native_ref,
-        order_preparation=order_preparation, order_headers_source=headers_ref,
-        local_history_source=local_history_ref, platform_source=platform_ref,
-        online_preparation=online_preparation, fixed_fees_source=fixed_fees_ref, official_history=official_history)
-    ready = [row for row in report['decisions'] if row['ready']]
-    other = [row for row in report['decisions'] if not row['ready']]
-    unresolved = bool(report['global_issues'] or report['issues'] or any(
-        row['status'] == '待处理' for row in other
-    ))
-    status = 'needs_attention' if unresolved else 'completed'
-    if unresolved and not ready:
-        status = 'blocked'
-    directory = Path(settings.runtime_dir) / 'erp-workflows' / uuid4().hex
-    directory.mkdir(mode=0o700, parents=True)
-    provenance = {
-        'capture_id': capture_id, 'preview_id': report['preview_id'], 'preview_sha256': digest,
-        'synthetic': report['synthetic'], 'execution_allowed': False,
-    }
-    if capture.get('department'):
-        provenance['department'] = capture['department']
-    write_json(directory / 'pending-prices.json', {**provenance, 'decisions': ready})
-    write_json(directory / 'unresolved.json', {
-        **provenance, 'global_issues': report['global_issues'],
-        'issues': report['issues'], 'decisions': other,
-    })
-    result = {
-        **provenance, 'status': status, 'mode': 'replay' if replay else 'capture',
-        'capture_complete': capture['capture_complete'], 'cleaning_status': capture.get('cleaning_status', 'saved'),
-        'rate_limit_observed': any(src and src.get('rate_limit_observed') for src in (capture, headers, native)),
-        'fx_status': fx_status,
-        'sales_status': sales_status,
-        'native_status': native_status,
-        'order_headers_status': headers_status,
-        'history_filter':history_filter,
-        'platform_status': platform_status,
-        'online_prepared_records':len(online_preparation['online']) if online_preparation else 0,
-        'online_preparation_issues':len(online_preparation['issues']) if online_preparation else None,
-        'local_history_status': local_history_status,
-        'history_scope':'official_type_2_last_72_hours',
-        'fixed_fee_status':('saved' if fixed_fees['acquisition_complete'] else 'unavailable') if fixed_fees else 'not_requested',
-        'order_preparation_summary': order_preparation['summary'] if order_preparation is not None else None,
-        'summary': report['summary'], 'ready_prices': len(ready),
-        'issue_counts': dict(Counter(row['code'] for row in report['issues'])),
-        'global_issues': report['global_issues'], 'artifact_dir': str(directory.resolve()),
-    }
-    if headers is not None and capture.get('department'):
-        candidate_file = directory / 'seller-candidates.json'
-        write_json(candidate_file, {
-            'capture_id': capture_id, 'department': capture['department'],
-            'order_headers_source': headers_ref,
-            **summarize_seller_candidates(capture, headers),
+
+    def evaluate():
+        online_preparation = None
+        if pricing_targets and all(source is not None for source in (sales, platform, fixed_fees)):
+            online_preparation = prepare_online_states(capture, pricing_targets, sales=sales,
+                platform=platform, local_history=local_history, fixed_fees=fixed_fees,
+                official_history=official_history, price_references=price_references)
+        report, digest = save_capture_preview(settings.runtime_dir, capture, evidence, exports=exports,
+            current_fx=current_fx, sales_source=sales_ref, native_source=native_ref,
+            order_preparation=order_preparation, order_headers_source=headers_ref,
+            local_history_source=local_history_ref, platform_source=platform_ref,
+            online_preparation=online_preparation, fixed_fees_source=fixed_fees_ref, official_history=official_history)
+        ready = [row for row in report['decisions'] if row['ready']]
+        other = [row for row in report['decisions'] if not row['ready']]
+        unresolved = bool(report['global_issues'] or report['issues'] or any(
+            row['status'] == '待处理' for row in other
+        ))
+        status = 'needs_attention' if unresolved else 'completed'
+        if unresolved and not ready:
+            status = 'blocked'
+        directory = Path(settings.runtime_dir) / 'erp-workflows' / uuid4().hex
+        directory.mkdir(mode=0o700, parents=True)
+        provenance = {
+            'capture_id': capture_id, 'preview_id': report['preview_id'], 'preview_sha256': digest,
+            'synthetic': report['synthetic'], 'execution_allowed': False,
+        }
+        if capture.get('department'):
+            provenance['department'] = capture['department']
+        write_json(directory / 'pending-prices.json', {**provenance, 'decisions': ready})
+        write_json(directory / 'unresolved.json', {
+            **provenance, 'global_issues': report['global_issues'],
+            'issues': report['issues'], 'decisions': other,
         })
-        result['seller_candidates_file'] = str(candidate_file.resolve())
-    write_json(directory / 'result.json', result)
-    return result
+        result = {
+            **provenance, 'status': status, 'mode': 'replay' if replay else 'capture',
+            'capture_complete': capture['capture_complete'], 'cleaning_status': capture.get('cleaning_status', 'saved'),
+            'rate_limit_observed': any(src and src.get('rate_limit_observed') for src in (capture, headers, native)),
+            'fx_status': fx_status,
+            'sales_status': sales_status,
+            'native_status': native_status,
+            'order_headers_status': headers_status,
+            'history_filter':history_filter,
+            'platform_status': platform_status,
+            'online_prepared_records':len(online_preparation['online']) if online_preparation else 0,
+            'online_preparation_issues':len(online_preparation['issues']) if online_preparation else None,
+            'local_history_status': local_history_status,
+            'history_scope':'official_type_2_last_72_hours',
+            'fixed_fee_status':('saved' if fixed_fees['acquisition_complete'] else 'unavailable') if fixed_fees else 'not_requested',
+            'order_preparation_summary': order_preparation['summary'] if order_preparation is not None else None,
+            'summary': report['summary'], 'ready_prices': len(ready),
+            'issue_counts': dict(Counter(row['code'] for row in report['issues'])),
+            'global_issues': report['global_issues'], 'artifact_dir': str(directory.resolve()),
+        }
+        if headers is not None and capture.get('department'):
+            candidate_file = directory / 'seller-candidates.json'
+            write_json(candidate_file, {
+                'capture_id': capture_id, 'department': capture['department'],
+                'order_headers_source': headers_ref,
+                **summarize_seller_candidates(capture, headers),
+            })
+            result['seller_candidates_file'] = str(candidate_file.resolve())
+        write_json(directory / 'result.json', result)
+        return result
+
+    return evaluate
