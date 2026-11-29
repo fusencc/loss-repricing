@@ -24,7 +24,7 @@ from app.adapters.roster_price_upload import ROSTER_UPLOAD_TRACE, RosterPriceTra
 from app.adapters.erp_price_upload import ERP_UPLOAD_TRACE, ErpPriceTransport
 from app.adapters.erp_bulk_capture import ERP_DEPARTMENTS
 from app.adapters.official_price_logs import capture_recent_price_changes, recent_price_log_for
-from app.services.store import utcnow, stamp, parse_stamp, BEIJING, settings_value, settings_for_submit, _lock_runtime_settings, enqueue, is_erp_reconciliation, write_decisions
+from app.services.store import utcnow, stamp, parse_stamp, BEIJING, settings_value, settings_for_submit, _lock_runtime_settings, enqueue, is_erp_reconciliation, write_decisions, department_batch_key
 from app.services.coordination import automation_gate, lock_authorization
 from app.services.price_control import observe_prices, price_baseline, same_price, record_conflict, lock_control, verified_baseline
 
@@ -174,14 +174,14 @@ class PricingService:
                   synthetic=getattr(self.adapter, 'synthetic', False), duration_ms=(time.monotonic() - started) * 1000)
             return batch_id
 
-    def run_department_batch(self, run_key, prepared):
-        """日任务根据部门原始订单和销售单品定价；重启后只消费本批仍未领取的执行。"""
+    def run_department_batch(self, run_key, prepared, *, round_id=None):
+        """根据部门原始订单和销售单品定价；重启后只消费本批仍未领取的执行。"""
         day, name = prepared.day, prepared.department
         if self.adapter.mode != 'live' or name not in ERP_DEPARTMENTS or prepared.snapshot.business_date != day:
             raise ValueError("部门批次缺少本业务日的正式来源")
         if day != utcnow().astimezone(BEIJING).date():
             raise SourceUnavailable("部门批次已跨业务日，等待当日采集")
-        key = f'erp-department:{day.isoformat()}:{name}'
+        key = department_batch_key(day, name, round_id)
         with self.factory() as session:
             batch_id = session.scalar(select(Batch.id).where(Batch.run_key == key))
         if batch_id is None:

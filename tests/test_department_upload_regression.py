@@ -13,7 +13,7 @@ from app import main, task_results
 from app.adapters.base import LookupResult, SubmitResult
 from app.config import Settings
 from app.db import Base, create_database
-from app.models import Execution, Item, Job, VariantGuard
+from app.models import Batch, Execution, Item, Job, VariantGuard
 from app.services import erp_department_pricing, erp_workflow, scheduled_departments
 from app.services.execution import PricingService
 from app.services.records import upload_outcome
@@ -47,7 +47,7 @@ def test_ready_department_dispatches_while_next_department_is_collecting(tmp_pat
             uploaded_during_slow_collection.append(fast_upload_started.wait(3))
         return lambda: {'status': 'completed', 'ready_prices': 1}
 
-    def upload(self, key, prepared):
+    def upload(self, key, prepared, *, round_id=None):
         uploads.append(prepared)
         if prepared == fast:
             fast_upload_started.set()
@@ -102,6 +102,52 @@ def test_daily_worker_resumes_persisted_batch_without_recapture(department, monk
         execution = session.scalar(select(Execution))
         assert execution.state == 'unknown' and submitted == [execution.id]
         assert session.get(VariantGuard, execution.variant_id).execution_id == execution.id
+
+
+def test_evening_job_collects_fresh_without_resubmitting_the_morning_intent(department, monkeypatch):
+    from app.adapters.erp_bulk_capture import ERP_DEPARTMENTS
+    from app.worker import Worker
+
+    service, factory, prepared, transport, _, submitted = department
+    day = prepared.day.isoformat()
+    morning = service.run_department_batch('morning', prepared)
+    key = f'erp-rerun:{day}:1900'
+    payload = {'date': day}
+    job_id = enqueue(factory, 'erp_department_run', payload, key)
+    assert enqueue(factory, 'erp_department_run', payload, key) == job_id
+    captured = []
+
+    def collect(config, *, on_department, departments_to_collect):
+        captured.append(departments_to_collect)
+        for name in departments_to_collect:
+            on_department({'department': name, 'status': 'completed', 'ready_prices': 0})
+        return {'group_capture_id': 'fresh-erp-capture'}
+
+    monkeypatch.setattr(scheduled_departments, 'run_workflow', collect)
+    monkeypatch.setattr(erp_department_pricing, 'load_department_batch',
+                        lambda folder, day, scope: prepared if scope['department'] == prepared.department else None)
+    monkeypatch.setattr(PricingService, '_department_transport', lambda _: transport)
+
+    worker = Worker(factory, service)
+    worker.tick()
+    with factory.begin() as session:
+        job = session.get(Job, job_id)
+        evening = job.batch_id
+        assert job.state == 'done' and evening and evening != morning
+        assert job.payload['group_capture_id'] == 'fresh-erp-capture'
+        assert session.get(Batch, evening).business_date == day
+        assert not job.payload.get('archive_pending')
+        saved = {k: v for k, v in job.payload.items() if k != 'department_batches'}
+        job.payload, job.state = saved, 'queued'
+
+    worker.tick()
+    with factory() as session:
+        job = session.get(Job, job_id)
+        assert job.state == 'done' and job.batch_id == evening
+        assert session.query(Batch).count() == 2
+        execution = session.scalars(select(Execution)).one()
+        assert execution.state == 'unknown' and submitted == [execution.id]
+    assert captured == [ERP_DEPARTMENTS]
 
 
 def test_deployed_task_results_entry_can_start_and_only_requests_task_results(tmp_path, monkeypatch):

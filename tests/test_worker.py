@@ -272,7 +272,8 @@ def test_daily_capture_keeps_completed_department_when_another_needs_retry(tmp_p
             {'department': 'Tiktok一部', 'status': 'failed'},
             {'department': 'Tiktok五部', 'status': 'completed'},
         ]}
-    def execute(job_id, prepared):
+    def execute(job_id, prepared, *, round_id=None):
+        assert round_id is None
         saved.append(prepared)
         return 'batch-5'
     service.run_department_batch = execute
@@ -327,7 +328,8 @@ def test_daily_capture_retries_when_fx_is_unavailable(tmp_path, monkeypatch, dep
             on_department(dict(scope, status='blocked', fx_status='unavailable', ready_prices=0))
         return {'group_capture_id': scope['capture_id']}
 
-    def execute(self, job_id, prepared):
+    def execute(self, job_id, prepared, *, round_id=None):
+        assert round_id is None
         submitted.append(prepared.department)
         return 'department-batch'
 

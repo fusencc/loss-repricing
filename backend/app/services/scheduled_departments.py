@@ -9,6 +9,7 @@ from app.db import transaction
 from app.models import Batch, Job
 from app.observability import event
 from app.services.erp_workflow import run_workflow
+from app.services.store import ERP_DEPARTMENT_RUN, department_batch_key
 
 
 def run_daily_departments(service, job, day):
@@ -16,11 +17,12 @@ def run_daily_departments(service, job, day):
     from app.services.execution import PricingService
 
     config = service.config
+    round_id = job.id if job.kind == ERP_DEPARTMENT_RUN else None
     batches = dict(job.payload.get('department_batches', {}))
     empty = set(job.payload.get('empty_departments', ()))
     remaining = [name for name in ERP_DEPARTMENTS if name not in batches and name not in empty]
     with service.factory() as session:
-        keys = {f'erp-department:{day.isoformat()}:{name}': name for name in remaining}
+        keys = {department_batch_key(day, name, round_id): name for name in remaining}
         saved = {keys[key]: batch_id for key, batch_id in session.execute(select(Batch.run_key, Batch.id)
                  .where(Batch.mode == 'live', Batch.run_key.in_(keys)))} if keys else {}
     collect = tuple(name for name in remaining if name not in saved)
@@ -36,7 +38,7 @@ def run_daily_departments(service, job, day):
                 if scope.get('ready_prices'):
                     raise SourceUnavailable('部门算价结果暂不可用')
                 return None
-            return runner.run_department_batch(job.id, prepared)
+            return runner.run_department_batch(job.id, prepared, round_id=round_id)
         finally:
             runner.close()
 

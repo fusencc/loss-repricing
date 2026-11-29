@@ -7,7 +7,7 @@ from sqlalchemy import or_, select, true, update
 from sqlalchemy.exc import IntegrityError
 from app.db import transaction
 from app.models import Job, WorkerLease
-from app.services.store import claim_job, enqueue, settings_value, stamp, utcnow, BEIJING
+from app.services.store import claim_job, enqueue, settings_value, stamp, utcnow, BEIJING, ERP_DEPARTMENT_RUN
 from app.services.operation_alerts import enqueue_operation_alert
 from app.services.scheduled_departments import run_daily_departments
 from app.adapters.base import SourceUnavailable
@@ -120,14 +120,16 @@ class Worker:
             current_time = now + (time.monotonic() - tick_started)
             current_day = datetime.fromtimestamp(current_time, timezone.utc).astimezone(BEIJING).date().isoformat()
             daily = job.kind == "run" and scheduled_day and job.dedupe_key == f"daily:{scheduled_day}"
+            extra = job.kind == ERP_DEPARTMENT_RUN
             service_config = getattr(self.service, "config", None)
-            if daily and scheduled_day < current_day:
-                # 日任务只消费本日数据。旧执行继续走独立核验，新日由其自己的唯一日任务处理。
+            live = getattr(getattr(self.service, "adapter", None), "mode", None) == "live"
+            if (daily or extra) and scheduled_day < current_day:
+                # 部门任务只消费本日数据，已提交的执行继续走独立核验。
                 state, error = "cancelled", "原定时任务已过业务日，按新业务日定时任务处理"
             elif job.payload.get('resume_roster_workflow') or job.kind == 'erp_roster_notice':
                 state, error = 'cancelled', '固定名单任务已停用'
-            elif job.kind == "run":
-                if daily and getattr(getattr(self.service, "adapter", None), "mode", None) == "live":
+            elif job.kind == "run" or (extra and live):
+                if (daily or extra) and live:
                     batch_id = run_daily_departments(self.service, job, date.fromisoformat(scheduled_day))
                 elif job.payload.get("item_id"):
                     batch_id = self.service.run_batch(job.id, item_id=job.payload["item_id"])

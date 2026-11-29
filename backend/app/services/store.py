@@ -9,8 +9,14 @@ from app.observability import current_context, event, valid_id
 
 BEIJING = timezone(timedelta(hours=8), name="Asia/Shanghai")
 ERP_RECONCILIATION_PREFIX = "erp-preview:"
+ERP_DEPARTMENT_RUN = "erp_department_run"
 DEFAULTS = dict(paused=False, paused_sites=[], pilot_shops=[], autonomous_enabled=False,
                 site_enabled=[], schedule_enabled=False)
+
+
+def department_batch_key(day, department, round_id=None):
+    key = f'erp-department:{day}:{department}'
+    return f'{key}:{round_id}' if round_id else key
 
 
 def is_erp_reconciliation(batch):
