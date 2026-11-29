@@ -1,5 +1,6 @@
 """持久后台任务进程。日志仅提供技术排查，不改变租约、执行意图或未知不重传规则。"""
 from datetime import date, datetime, timezone
+from functools import partial
 from threading import Event, Thread
 from uuid import uuid4
 import time
@@ -135,8 +136,10 @@ class Worker:
                     batch_id = self.service.run_batch(job.id, item_id=job.payload["item_id"])
                 else:
                     batch_id = self.service.run_batch(job.id)
-                archive_pending = bool(daily and getattr(service_config, 'adapter_mode', None) == 'live'
-                                       and self._archive_enabled(service_config))
+                if daily and getattr(service_config, 'adapter_mode', None) == 'live':
+                    archive_pending = self._archive_enabled(service_config)
+                elif extra and job.payload.get('evening_archive'):
+                    archive_pending = bool(service_config.ding_cancellation_log_folder)
             elif job.kind == "erp_reconciliation":
                 from app.services.erp_pricing import save_preview_reconciliation
                 batch_id = save_preview_reconciliation(
@@ -187,8 +190,11 @@ class Worker:
 
     def _archive_job(self, config, job_id):
         with self.factory() as session:
-            day = date.fromisoformat(session.get(Job, job_id).payload['date'])
-        error = self._morning_log(config, day)
+            job = session.get(Job, job_id)
+            day = date.fromisoformat(job.payload['date'])
+            evening = job.kind == ERP_DEPARTMENT_RUN
+            batch_ids = tuple(job.payload.get('department_batches', {}).values()) if evening else None
+        error = self._publish_logs(config, day, batch_ids=batch_ids)
         with transaction(self.factory) as session:
             current = session.get(Job, job_id, with_for_update=True)
             current.error = error
@@ -197,12 +203,15 @@ class Worker:
         if error:
             self._alert('archive_failed', job_id, job_id=job_id)
 
-    def _morning_log(self, config, day):
+    def _publish_logs(self, config, day, *, batch_ids=None):
         from app.services.morning_log import publish_morning_log, save_morning_log, save_success_log
+
+        luodi_log = (True, partial(save_success_log, batch_ids=batch_ids), config.ding_cancellation_log_folder)
+        exports = (luodi_log,) if batch_ids is not None else (
+            (False, save_morning_log, config.ding_tk_morning_log_folder), luodi_log,
+        )
         errors = []
-        for success, save, folder in (
-                (False, save_morning_log, config.ding_tk_morning_log_folder),
-                (True, save_success_log, config.ding_cancellation_log_folder)):
+        for success, save, folder in exports:
             if not folder:
                 continue
             try:

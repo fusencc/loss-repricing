@@ -36,15 +36,17 @@ def _sheet(workbook, title, headers, rows):
         sheet.append(cells)
 
 
-def _records(factory, day):
+def _records(factory, day, *, batch_ids=None):
     from app.services.records import (combine_pricing_process, public_record, record_department,
                                       record_seller, KEY_FIELDS)
     with factory() as session:
         ownerships = {row.scope_key: row for row in session.scalars(select(Ownership))}
         names = dict(session.execute(select(UserAccount.id, UserAccount.display_name)).all())
         # 部门快照可达数 MB；每批只读一次，不能随每条商品重复传输、解码。
-        batches = {batch.id: batch for batch in session.scalars(select(Batch).where(
-            Batch.mode == 'live', Batch.business_date == day.isoformat()))}
+        query = select(Batch).where(Batch.mode == 'live', Batch.business_date == day.isoformat())
+        if batch_ids is not None:
+            query = query.where(Batch.id.in_(batch_ids))
+        batches = {batch.id: batch for batch in session.scalars(query)}
         rows = session.execute(select(Item, Execution)
             .outerjoin(Execution, Execution.item_id == Item.id)
             .where(Item.batch_id.in_(batches))
@@ -64,10 +66,10 @@ def _records(factory, day):
         return combine_pricing_process(projected), sources
 
 
-def _save_book(config, day, directory, sheets, *, suffix=''):
+def _save_book(config, day, directory, sheets, *, period='早上', suffix=''):
     path = config.runtime_dir / directory / day.isoformat()
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    filename = path / f'{day.month}.{day.day}早上运行日志{suffix}.xlsx'
+    filename = path / f'{day.month}.{day.day}{period}运行日志{suffix}.xlsx'
     intent = filename.with_suffix('.publish-intent.json')
     if intent.exists():
         pending = json.loads(intent.read_text(encoding='utf-8'))
@@ -129,9 +131,9 @@ def _order_owners(config, capture_id):
     return catalog
 
 
-def save_success_log(config, day, *, factory):
+def save_success_log(config, day, *, factory, batch_ids=None):
     from app.services.records import KEY_FIELDS, display_text
-    records, sources = _records(factory, day)
+    records, sources = _records(factory, day, batch_ids=batch_ids)
     catalogs, orders, times = {}, set(), []
     for record in records:
         execution = record.get('execution') or {}
@@ -176,7 +178,7 @@ def save_success_log(config, day, *, factory):
         ('失败清单', ('itemID', '店铺', '销售', '失败原因'), []),
         ('汇总', ('运行时间', '总条数', '成功/处理中', '明确失败', '已剔除'),
          [(when, len(orders), len(orders), 0, 0)]),
-    ], suffix='-调价')
+    ], period='晚上' if batch_ids is not None else '早上', suffix='-调价')
 
 
 def _dws(args, directory):

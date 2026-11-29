@@ -205,10 +205,10 @@ def test_former_roster_day_uses_regular_schedule_and_batch(tmp_path, monkeypatch
                               ding_tk_morning_log_folder='test')
     update_settings(factory, {'schedule_enabled': True})
     written_days = []
-    def write_log(worker, config, day):
+    def write_log(worker, config, day, *, batch_ids=None):
         assert service.calls == 1
         written_days.append(day.isoformat())
-    monkeypatch.setattr(Worker, '_morning_log', write_log)
+    monkeypatch.setattr(Worker, '_publish_logs', write_log)
     worker = Worker(factory, service)
     worker.tick(datetime(2026, 11, 25, 20, tzinfo=timezone.utc).timestamp())
     assert service.calls == 0
@@ -244,7 +244,7 @@ def test_daily_live_job_runs_department_capture_instead_of_http_contract(tmp_pat
         calls.append((pricing, job.id, day.isoformat()))
         return 'department-batch'
     monkeypatch.setattr('app.worker.run_daily_departments', departments, raising=False)
-    monkeypatch.setattr(Worker, '_morning_log', lambda *args: None)
+    monkeypatch.setattr(Worker, '_publish_logs', lambda *args, **kwargs: None)
     update_settings(factory, {'schedule_enabled': True})
     Worker(factory, service).tick(datetime(2026, 11, 26, 21, 0, tzinfo=timezone.utc).timestamp())
     with factory() as session:

@@ -231,6 +231,83 @@ def test_daily_run_writes_both_logs_only_after_all_price_attempts(tmp_path, monk
     engine.dispose()
 
 
+def test_evening_job_publishes_only_its_results_to_luodi_as_a_separate_file(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from app.models import Job
+    from app.services.store import ERP_DEPARTMENT_RUN, enqueue
+    from app.worker import Worker
+
+    engine, factory, config = setup_log(tmp_path, monkeypatch)
+    config = config.model_copy(update={'ding_tk_morning_log_folder': 'own',
+                                       'ding_cancellation_log_folder': 'luodi'})
+    morning = morning_log.save_success_log(config, DAY, factory=factory)
+    morning_content = morning.read_bytes()
+    evening_product_id = '1738438776194179999'
+    with factory.begin() as session:
+        session.add(Batch(id='evening-batch', run_key='erp-department:2026-11-25:Tiktok十二部:evening',
+                          business_date=DAY.isoformat(), mode='live', status='completed',
+                          created_at='2026-11-25T11:00:00+00:00',
+                          snapshot={'source_versions': {'erp_department': 'Tiktok十二部'}}, summary={}))
+        session.flush()
+        morning_item = session.get(Item, 'item-0')
+        key = {**morning_item.key, 'product_id': evening_product_id}
+        morning_request = session.get(Execution, 'exec-0').request
+        trace = {**morning_request['trace'], 'erp_department': {
+            'department': 'Tiktok十二部', 'salesperson': '杨颖', 'shop_name': 'Tiktok-583TH',
+        }}
+        request = {**morning_request, 'key': key, 'trace': trace}
+        session.add(Item(id='evening-item', batch_id='evening-batch', variant_id='variant-0',
+                         key=key, status='已核验', phase='verified', reason='',
+                         decision=request, updated_at='2026-11-25T11:30:00+00:00'))
+        session.flush()
+        session.add(Execution(id='evening-exec', item_id='evening-item', variant_id='variant-0',
+                              state='verified', request=request, response={}, evidence={},
+                              created_at='2026-11-25T11:00:00+00:00', updated_at='2026-11-25T11:30:00+00:00'))
+
+    job_id = enqueue(factory, ERP_DEPARTMENT_RUN, {'date': DAY.isoformat(), 'evening_archive': True},
+                     f'erp-rerun:{DAY.isoformat()}:1900')
+    uploads = []
+
+    def run_departments(_, job, day):
+        with factory.begin() as session:
+            current = session.get(Job, job.id)
+            current.payload = {**current.payload, 'department_batches': {'Tiktok十二部': 'evening-batch'}}
+        return 'evening-batch'
+
+    def drive(args, directory):
+        if args[1] == '+list':
+            assert args[args.index('--folder') + 1] == 'luodi'
+            return {'files': [{'name': morning.name, 'type': 'FILE', 'nodeId': 'morning-node'}],
+                    'hasMore': False}
+        assert args[1] == '+upload'
+        assert args[args.index('--folder') + 1] == 'luodi' and '--node' not in args
+        filename = args[args.index('--file') + 1]
+        with factory() as session:
+            job = session.get(Job, job_id)
+            assert job.state == 'done' and job.payload['archive_pending']
+        with closing(load_workbook(directory / filename)) as book:
+            uploads.append((filename, book.sheetnames, list(book['成功清单'].values)))
+        return {'nodeId': 'evening-node'}
+
+    monkeypatch.setattr('app.worker.run_daily_departments', run_departments)
+    monkeypatch.setattr(morning_log, '_dws', drive)
+    worker = Worker(factory, SimpleNamespace(config=config, adapter=SimpleNamespace(mode='live')))
+    now = datetime(2026, 11, 25, 11, tzinfo=timezone.utc).timestamp()
+    worker.tick(now)
+    worker.tick(now + 61)
+
+    assert uploads == [('11.25晚上运行日志-调价.xlsx', ['成功清单', '失败清单', '汇总'], [
+        ('itemID', '店铺', '销售', '状态'), (evening_product_id, 'Tiktok-583TH', '杨颖', '提价成功'),
+    ])]
+    assert morning.read_bytes() == morning_content
+    with factory() as session:
+        job = session.get(Job, job_id)
+        assert job.state == 'done' and not job.payload.get('archive_pending') and not job.error
+    engine.dispose()
+
+
 def test_two_destinations_are_independent_and_second_still_runs_after_failure(tmp_path, monkeypatch):
     from app.worker import Worker
     from types import SimpleNamespace
@@ -244,7 +321,7 @@ def test_two_destinations_are_independent_and_second_still_runs_after_failure(tm
             raise RuntimeError('own unavailable')
     monkeypatch.setattr(morning_log, 'publish_morning_log', publish)
     worker = Worker(factory, SimpleNamespace(config=config))
-    assert worker._morning_log(config, DAY)
+    assert worker._publish_logs(config, DAY)
     assert calls == [(False, '11.25早上运行日志.xlsx'), (True, '11.25早上运行日志-调价.xlsx')]
     engine.dispose()
 
