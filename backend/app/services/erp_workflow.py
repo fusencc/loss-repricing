@@ -116,6 +116,14 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                     result.update(_workflow_failure(error, capture))
                 write_json(manifest, summary)
 
+        if pending and daily_fees and not daily_fees['raw']['shops']:
+            try:
+                daily_fees = refresh_daily_fees(
+                    settings, client=client, auth=auth, retry_shop_timeout_for=daily_fees['checked_on'],
+                ) or daily_fees
+            except SourceUnavailable as error:
+                event('erp.failed', exception=error, source='erp', stage='collect', error_code='source_unavailable')
+
         def collect_sales(capture, headers, native):
             with httpx.Client(timeout=60, trust_env=False, follow_redirects=False) as department_client:
                 department_auth = SalesAuth(settings, department_client)

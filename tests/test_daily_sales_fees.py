@@ -65,6 +65,25 @@ def source(settings, client, capture_id="C1"):
                                      'queried_at': now.isoformat()}, daily=daily)
 
 
+def test_only_shop_read_timeout_is_extended(tmp_path):
+    settings, data, calls, client = setup(tmp_path)
+    timeouts = {}
+
+    def record_timeout(request):
+        timeouts[request.url.path] = request.extensions['timeout']
+
+    client.event_hooks['request'].append(record_timeout)
+    with client:
+        daily = fees.refresh_daily_fees(settings, client=client, now=at(23), synthetic=True)
+
+    assert daily['acquisition_complete']
+    for path in (fees.SHOPS, fees.OVERSEAS, fees.DEPARTMENT, fees.PUBLIC, fees.LOGISTICS):
+        assert timeouts[path] == {
+            'connect': 40, 'read': 90 if path == fees.SHOPS else 40,
+            'write': 40, 'pool': 40,
+        }
+
+
 def test_daily_cache_persists_restart_and_keeps_unchanged_version(tmp_path):
     settings,data,calls,client=setup(tmp_path)
     first=fees.refresh_daily_fees(settings,client=client,now=at(23),synthetic=True)
@@ -201,6 +220,91 @@ def test_workflow_refreshes_daily_fees_before_erp_collection(tmp_path,monkeypatc
     result = erp_workflow.run_workflow(settings)
     assert result['status'] == 'failed' and result['departments'] == []
     assert events==['fees','erp']
+
+
+@pytest.mark.parametrize(('shop_outcomes', 'department_available'), [
+    (('timeout', 'ok'), True),
+    (('timeout', 'timeout'), True),
+    (('timeout', 'ok'), False),
+    (('forbidden',), True),
+])
+def test_workflow_retries_only_store_read_timeout_before_department_pricing(
+    tmp_path, monkeypatch, shop_outcomes, department_available,
+):
+    from contextlib import nullcontext
+    from app.services import erp_workflow
+
+    settings, data, calls, fee_client = setup(tmp_path)
+    if not department_available:
+        data['departments'] = None
+    events = []
+    snapshots = []
+    outcomes = iter(shop_outcomes)
+
+    def shop_request(request):
+        if request.url.path != fees.SHOPS:
+            return
+        events.append('shop')
+        outcome = next(outcomes)
+        if outcome == 'timeout':
+            raise httpx.ReadTimeout('read timed out', request=request)
+        if outcome == 'forbidden':
+            httpx.Response(403, request=request).raise_for_status()
+
+    def refresh(settings, *, client, auth, **kwargs):
+        return fees.refresh_daily_fees(settings, client=fee_client, **kwargs)
+
+    def collect_order_details(*args):
+        events.append('erp')
+        return None, None
+
+    def collect_sales(settings, capture, *, daily_fees, **kwargs):
+        events.append('pricing')
+        snapshots.append(daily_fees)
+        return lambda: {'status': 'completed', 'ready_prices': 0}
+
+    fee_client.event_hooks['request'].append(shop_request)
+    monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', refresh)
+    monkeypatch.setattr(erp_workflow, '_capture_round_fx', lambda *_: None)
+    monkeypatch.setattr(erp_workflow, '_session', lambda *_: nullcontext())
+    monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', lambda *a, **k: {'groups': [], 'capture_complete': True})
+    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: ([], []))
+    monkeypatch.setattr(erp_workflow, 'save_capture', lambda runtime, capture: {'capture_id': 'capture', **capture})
+    monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, departments: (
+        {department: {'department': department, 'capture_complete': True, 'cleaning_status': 'saved'}
+         for department in departments}, {}))
+    monkeypatch.setattr(erp_workflow, '_capture_erp_sources', collect_order_details)
+    monkeypatch.setattr(erp_workflow, '_prepare_evaluation', collect_sales)
+
+    with fee_client:
+        result = erp_workflow.run_workflow(settings)
+
+    assert result['status'] == 'completed'
+    expected_retry = ['shop'] if len(shop_outcomes) == 2 else []
+    assert events == ['shop'] + ['erp'] * 4 + expected_retry + ['pricing'] * 4
+    assert all(calls.count(path) == 1 for path in (fees.OVERSEAS, fees.DEPARTMENT, fees.PUBLIC, fees.LOGISTICS))
+    assert len(snapshots) == 4 and all(snapshot is snapshots[0] for snapshot in snapshots)
+    snapshot = snapshots[0]
+    assert snapshot['raw']['shops'] == (data['shops'] if shop_outcomes[-1] == 'ok' else [])
+    assert snapshot['raw']['overseas'] == data['overseas']
+    assert snapshot['raw']['logistics'] == data['logistics']
+    expected_issues = {'departments'} if not department_available else set()
+    if shop_outcomes[-1] != 'ok':
+        expected_issues.add('shops')
+    assert {issue['scope'] for issue in snapshot['issues']} == expected_issues
+    assert snapshot['acquisition_complete'] == (not expected_issues)
+
+    source = fees.capture_current_fees(settings, {
+        'capture_id': 'test-capture',
+        'queried_at': datetime.now(ZoneInfo('Asia/Shanghai')).isoformat(),
+    }, daily=snapshot)
+    assert fees.select_current_rate(source, {}, {}, 'MY', 'overseas')['platformRate'] == '17.28'
+    parent = {'department': 'D1', 'shopName': 'SHOPPH', 'mainlandId': 1}
+    if 'shops' in expected_issues:
+        with pytest.raises(ValueError, match='店铺属性'):
+            fees.select_current_rate(source, {}, parent, 'PH', 'direct')
+    elif department_available:
+        assert fees.select_current_rate(source, {}, parent, 'PH', 'direct')['marketingRate'] == '6'
 
 
 def test_daily_config_is_bound_after_capture_without_falsifying_check_time(tmp_path):

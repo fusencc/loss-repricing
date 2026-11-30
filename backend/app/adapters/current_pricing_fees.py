@@ -52,7 +52,9 @@ def _collect(settings, directory, client, auth, *, skip_scopes=()):
                 while True:
                     body = filters if name == 'shops' else {**filters, 'page': page, 'limit': limit}
                     response = client.post(ORIGIN + path, json=body,
-                        headers=auth.collection_headers(), timeout=40, follow_redirects=False)
+                        headers=auth.collection_headers(),
+                        timeout=httpx.Timeout(40, read=90) if name == 'shops' else 40,
+                        follow_redirects=False)
                     if response.status_code == 429:
                         auth.observe_collection_response(response)
                     response.raise_for_status()
@@ -112,9 +114,11 @@ def _collect(settings, directory, client, auth, *, skip_scopes=()):
                     rows = [{k: r.get(k) for k in ('id','shopName','blocName','site','mainlandId','shop3pf','property')}
                             for r in rows]
                 result['raw'][name] = sorted(rows, key=lambda r: str(r['id']))
-            except (httpx.HTTPError, SourceUnavailable, ValueError, KeyError, TypeError, ArithmeticError):
+            except (httpx.HTTPError, SourceUnavailable, ValueError, KeyError, TypeError, ArithmeticError) as error:
                 result['raw'][name] = []
                 issue = {'scope': name, 'code': 'daily_' + name + '_unavailable'}
+                if name == 'shops' and isinstance(error, httpx.ReadTimeout):
+                    issue['error_type'] = 'ReadTimeout'
                 if auth.stopped_http_status is not None:
                     issue['http_status'] = auth.stopped_http_status
                 result['issues'].append(issue)
@@ -130,13 +134,15 @@ def _read_daily(checked):
     return {**json.loads(raw), **checked}
 
 
-def refresh_daily_fees(settings, *, client=None, auth=None, now=None, synthetic=False):
-    """持有SQLite事务锁，复用当日完整结果；当日未完成时只补查缺失项。"""
+def refresh_daily_fees(settings, *, client=None, auth=None, now=None, synthetic=False, retry_shop_timeout_for=None):
+    """同日缺项可补查，指定业务日时仅补查因读取超时失败的店铺属性。"""
     if settings.vendor_api_url.rstrip('/') != ORIGIN:
         raise SourceUnavailable('销售费用来源地址尚未确认')
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None: raise ValueError('费用检查时间必须带时区')
     day = now.astimezone(BEIJING).date().isoformat()
+    if retry_shop_timeout_for is not None and day != retry_shop_timeout_for:
+        return None
     scope = sha256(_json([SCHEMA, 'eligible-daily-retry-v1', ORIGIN, SHOPS, PUBLIC,
                           settings.erp_capture_bloc, settings.adapter_mode, bool(synthetic)]).encode()).hexdigest()[:20]
     root = Path(settings.runtime_dir) / 'daily-sales-fees' / scope
@@ -151,20 +157,29 @@ def refresh_daily_fees(settings, *, client=None, auth=None, now=None, synthetic=
         if prior and prior['acquisition_complete']:
             connection.commit()
             return prior
+        if retry_shop_timeout_for is not None:
+            if not prior or not any(issue['scope'] == 'shops' and issue.get('error_type') == 'ReadTimeout'
+                                    for issue in prior['issues']):
+                connection.commit()
+                return prior
+            retained = {name: rows for name, rows in prior['raw'].items() if name != 'shops'}
+        else:
+            retained = {name: rows for name, rows in prior['raw'].items() if rows} if prior else {}
 
         # 每次尝试独立留存原件，重试不会覆盖已绑定到其他批次的证据。
         directory = root / 'checks' / day / uuid4().hex
         directory.mkdir(parents=True, mode=0o700)
-        successful = {name: rows for name, rows in prior['raw'].items() if rows} if prior else {}
         checked_at = now.isoformat()
         owned = client is None
         active = client or httpx.Client(timeout=40, trust_env=False, follow_redirects=False)
         try:
             collected = _collect(settings, directory, active, auth or SalesAuth(settings, active),
-                                 skip_scopes=successful)
+                                 skip_scopes=retained)
         finally:
             if owned: active.close()
-        content = {'raw': {**successful, **collected['raw']}, 'issues': collected['issues']}
+        issues = [issue for issue in prior['issues'] if issue['scope'] in retained] if prior else []
+        issues += collected['issues']
+        content = {'raw': {**retained, **collected['raw']}, 'issues': issues}
         digest = sha256(_json(content).encode()).hexdigest()
         artifact = root / 'versions' / (digest + '.json')
         artifact.parent.mkdir(mode=0o700, exist_ok=True)
@@ -173,13 +188,13 @@ def refresh_daily_fees(settings, *, client=None, auth=None, now=None, synthetic=
         checked = {'checked_on': day, 'checked_at': checked_at, 'synthetic': bool(synthetic),
                    'finished_at': datetime.now(timezone.utc).isoformat(),
                    'artifact_file': str(artifact.resolve()), 'sha256': sha256(artifact.read_bytes()).hexdigest(),
-                   'acquisition_complete': not collected['issues'],
-                   'scope_checked_at': {**({name: prior['scope_checked_at'][name] for name in successful}
+                   'acquisition_complete': not issues,
+                   'scope_checked_at': {**({name: prior['scope_checked_at'][name] for name in retained}
                                           if prior else {}),
                                         **dict.fromkeys(collected['raw'], checked_at)},
-                   'warnings': [w for w in prior['warnings'] if w['scope'] in successful] + collected['warnings']
+                   'warnings': [w for w in prior['warnings'] if w['scope'] in retained] + collected['warnings']
                                if prior else collected['warnings'],
-                   'files': [f for f in prior['files'] if f['scope'] in successful] + collected['files']
+                   'files': [f for f in prior['files'] if f['scope'] in retained] + collected['files']
                             if prior else collected['files']}
         write_verified(directory / 'check.json', checked)
         connection.execute('INSERT INTO checks VALUES (?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload',
@@ -192,7 +207,7 @@ def refresh_daily_fees(settings, *, client=None, auth=None, now=None, synthetic=
 
 
 def capture_current_fees(settings, capture, *, daily):
-    """只绑定任务启动时的当日检查结果；缺项留给后续批次重试。"""
+    """绑定当前轮次选定的同一业务日费用配置。"""
     captured_day = datetime.fromisoformat(capture['queried_at']).astimezone(BEIJING).date().isoformat()
     if daily['synthetic'] != bool(capture.get('synthetic', False)):
         raise SourceUnavailable('费用检查与本批次采集的运行环境不一致')
