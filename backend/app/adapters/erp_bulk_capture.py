@@ -70,7 +70,7 @@ def _value(value):
     return value
 
 
-def _read_workbook(content, fields, excluded_rows=None):
+def _read_workbook(content, fields, excluded_rows=None, *, required_columns=()):
     """只读来源文件；POI导出dimension可能仅A1，实际数据需顺序扫描XML。
 
     订单号必须原始文本，数值订单号不可修复其可能丢失的精度。空值保留None。
@@ -85,7 +85,7 @@ def _read_workbook(content, fields, excluded_rows=None):
         sheet.reset_dimensions()
         iterator = sheet.iter_rows(values_only=True)
         headers = next(iterator, ())
-        required = {'订单编号', '订单状态', '平台', '集团'}
+        required = {'订单编号', '订单状态', '平台', '集团', *required_columns}
         if not required <= set(headers):
             raise SourceUnavailable('ERP导出缺少订单标识或范围字段')
         if fields == BUSINESS_FIELDS and not {'毛利','修正毛利','修正一次毛利'} <= set(headers):
@@ -111,9 +111,9 @@ def _read_workbook(content, fields, excluded_rows=None):
         book.close()
 
 
-def _workbook(content, fields, excluded_rows=None):
+def _workbook(content, fields, excluded_rows=None, *, required_columns=()):
     try:
-        return _read_workbook(content, fields, excluded_rows)
+        return _read_workbook(content, fields, excluded_rows, required_columns=required_columns)
     except (BadZipFile, ParseError, InvalidFileException, KeyError, EOFError) as error:
         raise SourceUnavailable('ERP下载文件损坏或XLSX结构无效') from None
 
@@ -459,7 +459,7 @@ def _prune_roster_conflicts(groups):
 
 def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, max_polls=EXPORT_POLL_LIMIT, export_batch_size=1000,
                      max_orders=None, progress=None, salesperson=None, department=None, event_callback=None,
-                     roster_salespeople=None):
+                     roster_salespeople=None, blocked_filter_only=False, excluded_order_ids=()):
     """默认核对四类候选。显式试抓按每组限额，保留完整候选名单。"""
     if client is not None and web_session is not None:
         raise ValueError('ERP客户端与网页会话不能同时指定')
@@ -468,6 +468,7 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
     if department is not None and department not in ERP_DEPARTMENTS:
         raise ValueError('未知的ERP采集部门')
     sources = [source] if source else list(SOURCES)
+    excluded_ids = set(excluded_order_ids)
     if settings.erp_capture_platform.casefold() != 'tiktok':
         raise ValueError('当前批量下载仅支持TikTok')
     if type(max_polls) is not int or max_polls < 1:
@@ -566,7 +567,7 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
                                evidence_dir=folder)
         group.update(candidate_order_ids=ids, list_complete=True)
 
-    def download_finance(post, download, group, batch):
+    def submit_finance(post, group, batch):
         name = group['source']
         selected_count = group['selected_orders']
         emit(f"提交 {name} 第 {batch['number']}/{len(group['batches'])} 批，共 {len(batch['order_ids'])} 笔…")
@@ -579,71 +580,100 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
             raise SourceUnavailable('ERP未返回可绑定的下载任务名，未按最新任务猜测')
         batch['task_name'] = match[1]
         batch['status'] = 'polling'
-        group['stage'] = 'poll_order_export'
-        for attempt in range(max_polls):
-            emit(f'等待本批下载任务：第 {attempt+1}/{max_polls} 次查询…')
-            # 只查询任务列表第一页100条，按本批返回名精确匹配并校验后续ID。
-            # 未出现在这一页就继续有限轮询，不翻页、不选最新任务，也不重提导出。
-            log_event('erp.stage', stage='poll', count=attempt + 1, total=max_polls)
-            data = post(TASKS, {'pageNum':1,'pageSize':100,'source':'orderList'})
-            tasks = data.get('records') if isinstance(data, dict) else data
-            if not isinstance(tasks, list):
-                raise SourceUnavailable('ERP下载任务列表格式无效')
-            tasks = [t for t in tasks if isinstance(t, dict) and t.get('source') == 'orderList' and t.get('fileName') == batch['task_name']]
-            if len(tasks) > 1:
-                raise SourceUnavailable('ERP下载任务名存在多条匹配')
-            task = tasks[0] if tasks else None
-            batch['polls'].append({'attempt':attempt+1,'queried_at':datetime.now(timezone.utc).isoformat(),
-                                  'status':task.get('status') if task else 'not_found'})
-            if task:
-                if task.get('id') is None or ('task_id' in batch and task['id'] != batch['task_id']):
-                    raise SourceUnavailable('ERP下载任务编号发生变化')
-                batch['task_id'] = task.get('id')
-                group['task_id'] = task.get('id')
-                if task.get('status') in ('failure','failed','interrupted'):
-                    raise SourceUnavailable('ERP后台导出任务失败')
-                if task.get('status') == 'success':
-                    group['stage'] = 'download_order_export'
-                    raw = download(task.get('downloadUrl'))
-                    # 这是原件字节接收完成的观察时间，区别于 ERP 任务状态时间。
-                    batch['downloaded_at'] = datetime.now(timezone.utc).isoformat()
-                    group['files'].append(_save_xlsx(folder, f"{name}-order-finance-{batch['number']:03d}.xlsx", raw))
-                    excluded = batch.setdefault('excluded_rows', [])
-                    orders, count = _workbook(raw, BUSINESS_FIELDS, excluded)
-                    requested = set(batch['order_ids'])
-                    unexpected = [row for row in orders if row['订单编号'] not in requested]
-                    excluded.extend({'order_id':row['订单编号'], 'validation_reason':'unrequested_order',
-                                     'reason':'财务订单号不在本批请求范围'} for row in unexpected)
-                    orders = [row for row in orders if row['订单编号'] in requested]
-                    _scope(orders, settings.erp_capture_bloc, department=department, salesperson=salesperson,
-                           order_owners=group.get('order_owners'), excluded_rows=excluded)
-                    scope = finance_batch_scope(batch['order_ids'], [row['订单编号'] for row in orders])
-                    batch['scope_check'] = scope
-                    missing = scope['missing']
-                    duplicates = scope['duplicate_rows']
-                    group['missing_order_ids'].extend(missing)
-                    # 亏损池状态可能滞后于订单主表（本轮已见已完成/作废）；
-                    # 保留两个时点的证据而非丢数据，也不把历史池记录当可直接调价。
-                    mismatches = [{'orderid':r['订单编号'],'candidate_status':STATUS_LABELS[group['status']],
-                                   'order_status':r.get('订单状态')} for r in orders
-                                  if r.get('订单状态') != STATUS_LABELS[group['status']]]
-                    group['status_discrepancies'].extend(mismatches)
-                    batch['status_discrepancy_count'] = len(mismatches)
-                    group['rows'].extend({'orderid':r['订单编号'],'platform':r['平台'],
-                        'source_status':group['status'],'current_status_matches_source':r.get('订单状态') == STATUS_LABELS[group['status']],
-                        'fields':r} for r in orders)
-                    group['order_column_count'] = count
-                    batch['status'] = 'partial' if missing or duplicates or excluded else 'complete'
-                    if duplicates:
-                        batch.update(error='ERP订单财务导出包含同订单重复行',
-                                     error_kind='duplicate_finance_rows')
-                    elif missing:
-                        batch['error'] = '部分候选订单未由完整订单批量导出返回'
-                        batch['error_kind'] = 'not_returned_by_bulk_export'
-                    emit(f"本批返回 {scope['downloaded_unique']} 笔，缺失 {len(missing)} 笔。")
+
+    def collect_finance(download, group, batch, task, completed):
+        name = group['source']
+        group['stage'] = 'download_order_export'
+        raw = download(task.get('downloadUrl'))
+        # 这是原件字节接收完成的观察时间，区别于 ERP 任务状态时间。
+        batch['downloaded_at'] = datetime.now(timezone.utc).isoformat()
+        group['files'].append(_save_xlsx(folder, f"{name}-order-finance-{batch['number']:03d}.xlsx", raw))
+        excluded = batch.setdefault('excluded_rows', [])
+        orders, count = _workbook(raw, BUSINESS_FIELDS, excluded)
+        requested = set(batch['order_ids'])
+        unexpected = [row for row in orders if row['订单编号'] not in requested]
+        excluded.extend({'order_id':row['订单编号'], 'validation_reason':'unrequested_order',
+                         'reason':'财务订单号不在本批请求范围'} for row in unexpected)
+        orders = [row for row in orders if row['订单编号'] in requested]
+        _scope(orders, settings.erp_capture_bloc, department=department, salesperson=salesperson,
+               order_owners=group.get('order_owners'), excluded_rows=excluded)
+        scope = finance_batch_scope(batch['order_ids'], [row['订单编号'] for row in orders])
+        batch['scope_check'] = scope
+        missing = scope['missing']
+        duplicates = scope['duplicate_rows']
+        group['missing_order_ids'].extend(missing)
+        # 亏损池状态可能滞后于订单主表（本轮已见已完成/作废）；
+        # 保留两个时点的证据而非丢数据，也不把历史池记录当可直接调价。
+        mismatches = [{'orderid':r['订单编号'],'candidate_status':STATUS_LABELS[group['status']],
+                       'order_status':r.get('订单状态')} for r in orders
+                      if r.get('订单状态') != STATUS_LABELS[group['status']]]
+        group['status_discrepancies'].extend(mismatches)
+        batch['status_discrepancy_count'] = len(mismatches)
+        completed[batch['number']] = [{'orderid': r['订单编号'], 'platform': r['平台'],
+            'source_status': group['status'],
+            'current_status_matches_source': r.get('订单状态') == STATUS_LABELS[group['status']],
+            'fields': r} for r in orders]
+        group['rows'] = [row for number in sorted(completed) for row in completed[number]]
+        group['order_column_count'] = count
+        batch['status'] = 'partial' if missing or duplicates or excluded else 'complete'
+        if duplicates:
+            batch.update(error='ERP订单财务导出包含同订单重复行',
+                         error_kind='duplicate_finance_rows')
+        elif missing:
+            batch['error'] = '部分候选订单未由完整订单批量导出返回'
+            batch['error_kind'] = 'not_returned_by_bulk_export'
+        emit(f"本批返回 {scope['downloaded_unique']} 笔，缺失 {len(missing)} 笔。")
+
+
+    def read_finance_exports(post, download, group, batches):
+        completed = {}
+        # 同组按顺序提交，文件生成期间继续创建下一批。
+        for offset in range(0, len(batches), 8):
+            pending = []
+            for batch in batches[offset:offset + 8]:
+                with record_group_errors(group, batch):
+                    submit_finance(post, group, batch)
+                    pending.append(batch)
+            for attempt in range(1, max_polls + 1):
+                if not pending:
                     break
-        if batch['status'] not in ('complete','partial'):
-            raise SourceUnavailable('ERP后台下载任务在查询次数内未完成；未重新提交')
+                group['stage'] = 'poll_order_export'
+                emit(f'查询 ERP 财务下载任务，第 {attempt}/{max_polls} 次，待处理 {len(pending)} 批…')
+                log_event('erp.stage', stage='poll', count=attempt, total=max_polls)
+                records = None
+                with record_group_errors(group):
+                    data = post(TASKS, {'pageNum': 1, 'pageSize': 100, 'source': 'orderList'})
+                    records = data.get('records') if isinstance(data, dict) else data
+                    if not isinstance(records, list):
+                        records = None
+                        raise SourceUnavailable('ERP下载任务列表格式无效')
+                if records is None:
+                    break
+                for batch in list(pending):
+                    group['stage'] = 'poll_order_export'
+                    with record_group_errors(group, batch):
+                        matches = [row for row in records if isinstance(row, dict) and row.get('source') == 'orderList'
+                                   and row.get('fileName') == batch['task_name']]
+                        if len(matches) > 1:
+                            raise SourceUnavailable('ERP下载任务名存在多条匹配')
+                        task = matches[0] if matches else None
+                        status = task.get('status') if task else 'not_found'
+                        batch['polls'].append({'attempt': attempt, 'queried_at': datetime.now(timezone.utc).isoformat(),
+                                              'status': status})
+                        if task:
+                            task_id = task.get('id')
+                            if task_id is None or batch.get('task_id', task_id) != task_id:
+                                raise SourceUnavailable('ERP下载任务编号发生变化')
+                            batch['task_id'] = group['task_id'] = task_id
+                        if status in ('failure', 'failed', 'interrupted'):
+                            raise SourceUnavailable('ERP后台导出任务失败')
+                        if status == 'success':
+                            collect_finance(download, group, batch, task, completed)
+                    if batch['status'] != 'polling':
+                        pending.remove(batch)
+            for batch in pending:
+                with record_group_errors(group, batch):
+                    raise SourceUnavailable('ERP后台下载任务未完成；未重新提交')
 
     def finish_group(group):
         if group['error'] or not group['list_complete']:
@@ -668,8 +698,8 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
                          error_kind='excluded_finance_rows')
         else:
             group['stage'] = 'complete'
-        finance_paths = [Path(item['file']) for item in group['files']
-                         if '-order-finance-' in Path(item['file']).name]
+        finance_paths = sorted(Path(item['file']) for item in group['files']
+                               if '-order-finance-' in Path(item['file']).name)
         if finance_paths and group['kind'] == 'loss' and roster_salespeople is None:
             group['comparison_file'] = write_comparison_workbook(
                 folder, finance_paths, folder / f'{name}-loss-orders.xlsx',
@@ -716,23 +746,44 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
 
             def read_finance(group):
                 # 候选数组只在整页通过后扩展。名单没取全不等于已验证前缀失效。
+                if excluded_ids:
+                    excluded = [order for order in group['candidate_order_ids'] if order in excluded_ids]
+                    if excluded:
+                        group['excluded_candidate_order_ids'] = excluded
+                        group['candidate_order_ids'] = [order for order in group['candidate_order_ids']
+                                                        if order not in excluded_ids]
+                        group['loss_rows'] = [row for row in group['loss_rows'] if row['订单编号'] not in excluded_ids]
+                        group['total'] = len(group['candidate_order_ids'])
                 ids = group['candidate_order_ids'][:max_orders]
                 group['selected_orders'] = len(ids)
-                for batch in _finance_batches(group, ids, export_batch_size):
-                    with record_group_errors(group, batch):
-                        download_finance(post, download, group, batch)
+                read_finance_exports(post, download, group, list(_finance_batches(group, ids, export_batch_size)))
                 if group.get('list_error'):
                     group['stage'] = 'candidate_list_incomplete'
 
+            if blocked_filter_only:
+                blocked = [group for group in groups if group['kind'] == 'blocked']
+                for group in blocked:
+                    read_list(group)
+                result['blocked_pricing_exclusion_complete'] = all(group['list_complete'] for group in blocked)
+                if not result['blocked_pricing_exclusion_complete']:
+                    raise SourceUnavailable('禁止发货名单未取全，无法完成本轮订单排除')
+                blocked_ids = {order for group in blocked for order in group['candidate_order_ids']}
+                excluded_ids.update(blocked_ids)
+                result['blocked_order_ids_for_exclusion'] = sorted(blocked_ids)
+                for group in blocked:
+                    group.update(candidate_order_ids=[], total=0, stage='complete')
             if department is None and roster_salespeople is None:
                 for group in groups:
+                    if blocked_filter_only and group['kind'] == 'blocked':
+                        continue
                     read_list(group)
                     read_finance(group)
                     with record_group_errors(group):
                         finish_group(group)
             else:
                 for group in groups:
-                    read_list(group)
+                    if not blocked_filter_only or group['kind'] != 'blocked':
+                        read_list(group)
                 if roster_salespeople is not None:
                     _prune_roster_conflicts(groups)
                 for group in groups:

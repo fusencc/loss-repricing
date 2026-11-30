@@ -1,3 +1,4 @@
+from datetime import date
 """Offline checks for the scheduled department upload and task-result service."""
 from contextlib import nullcontext
 from pathlib import Path
@@ -38,7 +39,7 @@ def test_ready_department_dispatches_while_next_department_is_collecting(tmp_pat
                       live_submit_enabled=False, ding_enabled=False)
     engine, factory = create_database(config.database_url)
     Base.metadata.create_all(engine)
-    day = utcnow().astimezone(BEIJING).date()
+    day = date(2026, 11, 30)
     job_id = enqueue(factory, 'run', {'date': day.isoformat()}, 'offline-departments')
     service = SimpleNamespace(config=config, factory=factory, adapter=SimpleNamespace(mode='live'))
 
@@ -61,6 +62,8 @@ def test_ready_department_dispatches_while_next_department_is_collecting(tmp_pat
     monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', lambda *a, **k: {
         'groups': [], 'capture_id': 'offline-group', 'capture_complete': True,
     })
+    monkeypatch.setattr(erp_workflow, 'capture_void_departments',
+                        lambda *a, **k: (set(), {name: {'status': 'complete'} for name in (fast, slow)}))
     monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *args: ([], []))
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda folder, capture: capture)
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, names: ({
@@ -117,7 +120,7 @@ def test_evening_job_collects_fresh_without_resubmitting_the_morning_intent(depa
     assert enqueue(factory, 'erp_department_run', payload, key) == job_id
     captured = []
 
-    def collect(config, *, on_department, departments_to_collect):
+    def collect(config, *, on_department, departments_to_collect, **kwargs):
         captured.append(departments_to_collect)
         for name in departments_to_collect:
             on_department({'department': name, 'status': 'completed', 'ready_prices': 0})

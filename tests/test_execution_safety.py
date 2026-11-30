@@ -35,7 +35,7 @@ class SyntheticAdapter:
                               key=key, main_sku=f"MAIN{index}", quantity="1", loss_amount="-1",
                               currency="MYR", basis="unit"))
             online.append(dict(key=key, main_sku=f"MAIN{index}", currency="MYR", retail_price="20",
-                               marketing_price="10", fee_scope="normal",
+                               tax_exclusive_price="20", marketing_price="10", fee_scope="normal",
                                profit_check=dict(overseas_stock="0", mode="direct", department="TEST",
                                                  inventory_observed_at=self.clock[0], source_ref="synthetic-inventory",
                                                  model=dict(revenue_factor="1", fixed_cost="0",

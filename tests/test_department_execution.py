@@ -11,7 +11,7 @@ from app.db import Base, create_database
 from app.domain.engine import evaluate
 from app.models import Batch, Execution, Item, Protection, VariantGuard
 from app.services.erp_department_pricing import DepartmentPrice, DepartmentPriceBatch
-from app.services.execution import PricingService
+from app.services.execution import PricingService, _increase_skip
 from app.services.records import record_department, record_seller
 from app.services.store import BEIJING, update_settings, utcnow
 from fake_adapter import DemoAdapter
@@ -54,9 +54,46 @@ def department(tmp_path, monkeypatch):
     engine.dispose()
 
 
+def test_department_accepts_increase_in_tax_exclusive_price(department):
+    from dataclasses import replace
+    from decimal import Decimal
+
+    service, factory, prepared, _, checked, submitted = department
+    decision, = prepared.decisions
+    decision.upload_price = Decimal('107.58')
+    decision.trace['online_rows'][0].update(retail_price='106.65', tax_exclusive_price='89.89',
+                                           sales_vat_percent='15.56', cross_border_logistics_cost='2.40')
+    identity = decision.key.identity()
+    prepared.prices[identity] = replace(prepared.prices[identity], upload_price=decision.upload_price)
+    service.run_department_batch('tax-exclusive-increase', prepared)
+    assert len(checked) == len(submitted) == 1
+    with factory() as session:
+        assert session.scalars(select(Execution)).one().state == 'unknown'
+
+
+@pytest.mark.parametrize(('currency', 'upload', 'old', 'allowed'), [
+    ('MYR', '5.08', '4.55', False),
+    ('MYR', '5.09', '4.55', True),
+    ('VND', '10001', '10000', True),
+    ('VND', '10000.99', '10000', False),
+])
+def test_increase_uses_currency_precision(department, currency, upload, old, allowed):
+    from decimal import Decimal
+
+    decision, = department[2].decisions
+    decision.upload_price = Decimal(upload)
+    decision.trace['online_rows'][0].update(
+        currency=currency, tax_exclusive_price=old, retail_price='20000',
+        sales_vat_percent='10' if currency == 'MYR' else '0',
+        cross_border_logistics_cost='0.06' if currency == 'MYR' else '0',
+    )
+    assert (_increase_skip(decision) is None) is allowed
+
+
 @pytest.mark.parametrize(('original', 'vat', 'freight', 'expected_status', 'expected_reason'), [
     ('538.44', '0', '545', '不调价', '16.89'),
-    ('16.89', '0', '545', '不调价', '未高于原售价'),
+    ('16.89', '0', '545', '不调价', '未高于原税前价'),
+    (None, '0', '545', '待处理', '缺少原税前价'),
     ('538.44', '0', None, '待处理', '缺少商品 VAT 税率或跨境物流成本'),
     ('538.44', None, '545', '待处理', '缺少商品 VAT 税率或跨境物流成本'),
 ])
@@ -69,7 +106,7 @@ def test_department_skips_non_increase_before_history_or_upload(
     service, factory, prepared, _, checked, submitted = department
     decision, = prepared.decisions
     decision.upload_price = Decimal('561.89')
-    decision.trace['online_rows'][0].update(retail_price=original, sales_vat_percent=vat,
+    decision.trace['online_rows'][0].update(retail_price='538.44', tax_exclusive_price=original, sales_vat_percent=vat,
                                            cross_border_logistics_cost=freight)
     identity = decision.key.identity()
     prepared.prices[identity] = replace(prepared.prices[identity], upload_price=decision.upload_price)

@@ -30,14 +30,15 @@ from app.services.price_control import observe_prices, price_baseline, same_pric
 
 
 def _increase_skip(decision: Decision) -> tuple[DecisionStatus, str] | None:
-    """预计发给平台的金额必须高于本轮同一子商品的原售价。"""
+    """预计新税前价必须高于本轮同一子 SKU 的原税前价。"""
     rows = decision.trace.get('online_rows', [])
     if len(rows) != 1 or rows[0].get('key') != decision.key.model_dump(mode='json'):
         return '不调价', '本轮缺少同一子商品的价格记录，无法确认调后售价'
     row = rows[0]
-    if row.get('retail_price') is None or decision.upload_price is None:
-        return '不调价', '本轮缺少原平台售价或上传价，无法确认调后售价'
-    original = Decimal(str(row['retail_price']))
+    original = row.get('tax_exclusive_price')
+    if original is None or decision.upload_price is None:
+        return '待处理', '本轮缺少原税前价或上传价，无法确认调后售价'
+    original = Decimal(str(original))
     expected = MoneyRatio(decision.upload_price)
     if decision.upload_column == '税后价格':
         vat, freight = row.get('sales_vat_percent'), row.get('cross_border_logistics_cost')
@@ -53,7 +54,7 @@ def _increase_skip(decision: Decision) -> tuple[DecisionStatus, str] | None:
     unit = Decimal(1) if row['currency'] == 'VND' else Decimal('0.01')
     amount = expected.round_to_step(unit, 'ROUND_DOWN') if expected.numerator > 0 else expected.decimal()
     if amount <= original:
-        reason = f"预计平台提交价 {amount:f} {row['currency']} 未高于原售价 {original:f} {row['currency']}"
+        reason = f"预计新税前价 {amount:f} {row['currency']} 未高于原税前价 {original:f} {row['currency']}"
         return '不调价', reason
     return None
 

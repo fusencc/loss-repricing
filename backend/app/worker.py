@@ -10,7 +10,7 @@ from app.db import transaction
 from app.models import Job, WorkerLease
 from app.services.store import claim_job, enqueue, settings_value, stamp, utcnow, BEIJING, ERP_DEPARTMENT_RUN
 from app.services.operation_alerts import enqueue_operation_alert
-from app.services.scheduled_departments import run_daily_departments
+from app.services.scheduled_departments import preview_only_daily, run_daily_departments
 from app.adapters.base import SourceUnavailable
 from app.observability import bind_context, bind_sink, event, get_sink
 
@@ -136,7 +136,8 @@ class Worker:
                     batch_id = self.service.run_batch(job.id, item_id=job.payload["item_id"])
                 else:
                     batch_id = self.service.run_batch(job.id)
-                if daily and getattr(service_config, 'adapter_mode', None) == 'live':
+                if (daily and getattr(service_config, 'adapter_mode', None) == 'live'
+                        and not preview_only_daily(job, date.fromisoformat(scheduled_day))):
                     archive_pending = self._archive_enabled(service_config)
                 elif extra and job.payload.get('evening_archive'):
                     archive_pending = bool(service_config.ding_cancellation_log_folder)

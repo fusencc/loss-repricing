@@ -197,9 +197,12 @@ def prepare_online_states(capture,targets,*,sales,platform,local_history,fixed_f
 
             protected=any(row['shop_id']==key.shop_id and row['site']==key.site and row['main_sku']==target['main_sku']
                 for row in local_history['protections'])
+            # 批量走同一子 SKU 的导出税前价，单品沿用已采集的平台详情。
+            tax_exclusive = export_values.get('税前价') if batch_export else price.get('tax_exclusive_price')
             state=ReviewedOnlineState.model_validate({'key':key.model_dump(mode='json'),'main_sku':target['main_sku'],
                 'currency':currency,'retail_price':format(retail,'f'),'marketing_price':format(actual,'f'),
                 'is_local_shop': type(parent.get('mainlandId')) is int and parent['mainlandId'] == 0,
+                'tax_exclusive_price': None if tax_exclusive in (None, '') else tax_exclusive,
                 'sales_vat_percent': (export_values.get('VAT费率') if batch_export else parent.get('taxVatRate')),
                 'cross_border_logistics_cost': (export_values.get('跨境物流成本') if batch_export
                                                 else variant.get('logisticsCost')),

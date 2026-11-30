@@ -1,6 +1,7 @@
 """ERP 候选至待提价文件的只读编排；复用统一规则，不调用模型或价格上传。"""
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 from hashlib import sha256
@@ -8,6 +9,7 @@ import httpx
 
 from app.adapters.base import SourceUnavailable
 from app.adapters.erp_bulk_capture import ERP_DEPARTMENTS, _session, capture_erp_bulk
+from app.adapters.erp_void_capture import capture_void_departments
 from app.adapters.sales_auth import SalesAuth
 from app.adapters.erp_web import ErpAccountRateLimited
 from app.adapters.erp_rates import query_current_erp_fx
@@ -51,7 +53,7 @@ def filter_candidate_history(settings, targets, *, client=None, auth=None):
 
 
 def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, progress=None, on_department=None,
-                 departments_to_collect=None):
+                 departments_to_collect=None, business_date=None, void_directory=None):
     """先采一次集团四来源，再按财务表部门批查订单；指定采集编号时回放。"""
     if departments_to_collect is None:
         departments_to_collect = ERP_DEPARTMENTS
@@ -86,7 +88,27 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
             if progress:
                 progress('阶段 1/2：按集团采集四类名单和订单财务表。')
             try:
-                raw = capture_erp_bulk(settings, progress=progress, web_session=web_session)
+                options = {}
+                void_reports = {}
+                if business_date is not None:
+                    void_day = business_date - timedelta(days=1)
+                    void_orders, void_reports = capture_void_departments(
+                        settings, void_day, ERP_DEPARTMENTS, web_session, void_directory or directory, progress=progress)
+                    write_json(directory / 'void-orders.json', {'date': void_day.isoformat(),
+                               'departments': void_reports, 'order_ids': sorted(void_orders)})
+                    summary['void_orders'] = len(void_orders)
+                    summary['void_departments'] = {name: report['status'] for name, report in void_reports.items()}
+                    if all(report['status'] != 'complete' for report in void_reports.values()):
+                        raise SourceUnavailable('作废订单名单未就绪')
+                    options.update(blocked_filter_only=not settings.erp_blocked_price_enabled,
+                                   excluded_order_ids=void_orders)
+                raw = capture_erp_bulk(settings, progress=progress, web_session=web_session, **options)
+                if raw.get('blocked_pricing_exclusion_complete') is False:
+                    raise SourceUnavailable('禁止发货名单未取全，无法完成本轮订单排除')
+                if business_date is not None:
+                    summary['blocked_orders_for_exclusion'] = len(raw.get('blocked_order_ids_for_exclusion', ()))
+                    summary['excluded_orders'] = len({order for group in raw['groups']
+                                                       for order in group.get('excluded_candidate_order_ids', ())})
                 raw['tk_sample_order_ids'], summary['tk_sample_exports'] = capture_tk_sample_orders(
                     settings, raw['groups'], web_session, directory)
                 parent = save_capture(settings.runtime_dir, raw)
@@ -106,6 +128,8 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                 result = {'department': department, 'status': 'collecting', 'ready_prices': 0}
                 departments.append(result)
                 try:
+                    if business_date is not None and void_reports[department]['status'] != 'complete':
+                        raise SourceUnavailable('本部门作废订单名单未就绪')
                     capture = save_capture(settings.runtime_dir, scoped.pop(department))
                     if progress:
                         progress(f'{department}：按本轮已导出的订单号批查。')

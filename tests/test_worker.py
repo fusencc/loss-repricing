@@ -264,7 +264,7 @@ def test_daily_capture_keeps_completed_department_when_another_needs_retry(tmp_p
     service.factory = factory
     service.adapter = SimpleNamespace(mode='live')
     saved = []
-    def capture(config, *, on_department, departments_to_collect):
+    def capture(config, *, on_department, departments_to_collect, **kwargs):
         assert 'Tiktok五部' in departments_to_collect
         on_department({"department":"Tiktok五部","status":"completed"})
         assert not config.live_submit_enabled
@@ -313,7 +313,7 @@ def test_daily_capture_retries_when_fx_is_unavailable(tmp_path, monkeypatch, dep
     submitted = []
     fx_available = False
 
-    def capture(config, *, on_department, departments_to_collect):
+    def capture(config, *, on_department, departments_to_collect, **kwargs):
         attempts.append(departments_to_collect)
         for name in (empty, incomplete):
             if name in departments_to_collect:

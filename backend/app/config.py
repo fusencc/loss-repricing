@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     erp_capture_platform: str = "Tiktok"
     erp_capture_platform_id: str = "9B583641B0CA11EDAAB1AC1F6B9B9987"
     erp_capture_bloc: str = "集团二部"
+    erp_blocked_price_enabled: bool = False
     erp_capture_request_interval_seconds: float = Field(default=16, ge=0, le=300)
     # 网页后端暂无批量销量开放合同；串行读取并限制请求频率，后续改用批量/增量来源。
     sales_request_interval_seconds: float = Field(default=2, ge=0, le=30)

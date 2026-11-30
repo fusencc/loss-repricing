@@ -195,7 +195,8 @@ def test_batch_prices_are_used_only_when_current_platform_confirms_them():
     record = inputs['platform']['records'][0]
     record['company_activity_locked'] = False
     record['current_variants'][0]['marketPrice'] = None
-    exported = {'币种': 'PHP', '含vat价格': '61.49', '营销价格': '', '折扣': '', '活动类型': '',
+    record['data']['skus'][0]['price']['tax_exclusive_price'] = '55.50'
+    exported = {'币种': 'PHP', '税前价': '42.99', '含vat价格': '61.49', '营销价格': '', '折扣': '', '活动类型': '',
                 '7天销量': '7', '海外仓公式利润率(%)': '-14.93', '海外仓库存': '114'}
     inputs['sales'].update(source_mode='online_sku_batch_export', variants=[
         {'shopName': 'SHOPPH', 'productId': 'P1', 'sellerSkuId': 'I1',
@@ -203,6 +204,7 @@ def test_batch_prices_are_used_only_when_current_platform_confirms_them():
     ])
     report = prepare_online_states(capture, targets, **inputs)
     assert report['online'][0]['state']['marketing_price'] == '61.49'
+    assert report['online'][0]['state']['tax_exclusive_price'] == '42.99'
     assert not report['issues']
     exported['含vat价格'] = '60'
     report = prepare_online_states(capture, targets, **inputs)

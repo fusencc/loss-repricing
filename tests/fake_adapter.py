@@ -52,7 +52,7 @@ class DemoAdapter:
                     loss_amount=loss * multiplier if scenario == "no_loss" else -loss * multiplier, currency=currency,
                     basis="unit", source_ref=f"synthetic-v1/row-{index}-{repeat}"))
             online.append(OnlineState(key=key, main_sku=f"MAIN-{index}", currency=currency,
-                retail_price=price * 2, marketing_price=price,
+                retail_price=price * 2, tax_exclusive_price=price * 2, marketing_price=price,
                 sales_vat_percent=0, cross_border_logistics_cost=0,
                 fee_scope="normal",
                 profit_check=OnlineProfitCheck(overseas_stock="0",mode="direct",department="DEMO",
@@ -64,7 +64,7 @@ class DemoAdapter:
         for row in online:
             receipt = latest.get(row.key.identity())
             if receipt:
-                row.retail_price = Decimal(receipt["upload_price"])
+                row.retail_price = row.tax_exclusive_price = Decimal(receipt["upload_price"])
                 actual = Decimal(receipt["actual_price"])
                 if row.marketing_price is not None:
                     row.marketing_price = actual

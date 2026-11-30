@@ -211,6 +211,21 @@
           ],
           "title": "Retail Price"
         },
+        "tax_exclusive_price": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tax Exclusive Price"
+        },
         "is_local_shop": {
           "default": false,
           "title": "Is Local Shop",

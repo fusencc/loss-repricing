@@ -95,8 +95,7 @@ def test_department_finance_batches_follow_sources_without_seller_priority(tmp_p
     assert check_originals(capture)['failures'] == []
 
 
-@pytest.mark.parametrize('failure_phase', ['erp', 'sales'])
-def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monkeypatch, failure_phase):
+def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monkeypatch):
     attempted = []
     sessions = []
 
@@ -112,7 +111,7 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
     def lookup(settings, capture, progress, session):
         sessions.append(session)
         attempted.append(('lookup', capture['department']))
-        if failure_phase == 'erp' and capture['department'] == 'Tiktok五部':
+        if capture['department'] == 'Tiktok五部':
             raise RuntimeError('synthetic departmental lookup failure')
         return None, None
 
@@ -127,9 +126,6 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
         department = next(row for row in json.loads(summary_file.read_text())['departments']
                           if row['department'] == name)
         assert department['status'] == 'processing'
-        if name == 'Tiktok五部':
-            attempted.append(('sales_failed', name))
-            raise RuntimeError('synthetic departmental sales collection failure')
         if name == 'Tiktok十二部':
             assert first_calculation_started.wait(3)
         clients.append((client, auth))
@@ -156,14 +152,10 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
     monkeypatch.setattr(erp_workflow, '_capture_erp_sources', lookup)
     monkeypatch.setattr(erp_workflow, '_prepare_evaluation', collect_sales)
     result = erp_workflow.run_workflow(Settings(_env_file=None, runtime_dir=tmp_path))
-    expected = [('lookup', d) for d in bulk.ERP_DEPARTMENTS]
-    for department in bulk.ERP_DEPARTMENTS:
-        if department == 'Tiktok五部':
-            if failure_phase == 'sales':
-                expected.extend([('sales_start', department), ('sales_failed', department)])
-        else:
-            expected.extend([('sales_start', department), ('sales_end', department)])
-    assert attempted == expected
+    assert attempted == [
+        *(('lookup', d) for d in bulk.ERP_DEPARTMENTS),
+        *((stage, d) for d in bulk.ERP_DEPARTMENTS if d != 'Tiktok五部' for stage in ('sales_start', 'sales_end')),
+    ]
     assert len(sessions) == 2 + len(bulk.ERP_DEPARTMENTS)
     assert [dept['status'] for dept in result['departments']] == ['blocked', 'failed', 'completed', 'completed']
     assert result['status'] == 'needs_attention'

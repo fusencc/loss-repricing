@@ -46,10 +46,12 @@ def test_live_online_uses_actual_platform_price_explicit_activity_exact_fee_and_
     c,t,s=sources()
     control = s['platform']['records'][0]
     control['company_parent']['taxVatRate'] = '0'
+    control['data']['skus'][0]['price']['tax_exclusive_price'] = '42.99'
     control['current_variants'][0]['logisticsCost'] = '18.5'
     r=prepare_online_states(c,t,**s)
     assert not r['issues'] and len(r['online'])==1
     state=r['online'][0]['state']
+    assert state['tax_exclusive_price'] == '42.99'
     assert (state['sales_vat_percent'], state['cross_border_logistics_cost']) == ('0', '18.5')
     assert state['activity_locked'] is True and state['sellable'] is True
     assert state['history_known'] and state['recent_price_log']['count']==0

@@ -246,10 +246,12 @@ def test_bounded_batches_cover_exact_pool_once(tmp_path, first_batch_duplicate):
             submissions.append(json.loads(r.content)['orderIdList'])
             return httpx.Response(200,json={'code':200,'data':f'下载任务【batch{len(submissions)}】后台执行中'})
         if p.endswith('/download/list'):
-            n=len(submissions)
-            return httpx.Response(200,json={'code':200,'data':[{'source':'orderList','id':str(n),'fileName':f'batch{n}', 'status':'success','downloadUrl':f'/batch{n}.xlsx'}]})
-        exported = rows(submissions[-1])
-        if first_batch_duplicate and len(submissions) == 1:
+            return httpx.Response(200,json={'code':200,'data':[
+                {'source':'orderList','id':str(n),'fileName':f'batch{n}', 'status':'success','downloadUrl':f'/batch{n}.xlsx'}
+                for n in range(1, len(submissions) + 1)]})
+        n = int(r.url.path.removeprefix('/batch').removesuffix('.xlsx'))
+        exported = rows(submissions[n - 1])
+        if first_batch_duplicate and n == 1:
             exported.append(exported[0])
         return httpx.Response(200,content=xlsx(headers,exported))
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
@@ -295,9 +297,11 @@ def test_rate_limit_keeps_completed_batch_and_continues_later_batches(tmp_path):
             n = len(submissions)
             return httpx.Response(200,json={'code':500003} if n == 2 else {'code':200,'data':f'下载任务【batch{n}】后台执行中'})
         if p.endswith('/download/list'):
-            n = len(submissions)
-            return httpx.Response(200,json={'code':200,'data':[{'source':'orderList','id':str(n),'fileName':f'batch{n}','status':'success','downloadUrl':f'/batch{n}.xlsx'}]})
-        return httpx.Response(200,content=xlsx(headers,rows(submissions[-1])))
+            return httpx.Response(200,json={'code':200,'data':[
+                {'source':'orderList','id':str(n),'fileName':f'batch{n}','status':'success','downloadUrl':f'/batch{n}.xlsx'}
+                for n in range(1, len(submissions) + 1) if n != 2]})
+        n = int(r.url.path.removeprefix('/batch').removesuffix('.xlsx'))
+        return httpx.Response(200,content=xlsx(headers,rows(submissions[n - 1])))
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         result=capture_erp_bulk(Settings(_env_file=None,runtime_dir=tmp_path,erp_username='u',erp_password='p'),client=client,source="loss_allocatable",export_batch_size=2)
     assert result['rate_limit_observed'] and not result['capture_complete']
@@ -344,8 +348,10 @@ def test_missing_orders_do_not_discard_available_orders_or_later_batches(tmp_pat
         if p.endswith('/asyncOrderListDownload'):
             subs.append(json.loads(r.content)['orderIdList']);return httpx.Response(200,json={'code':200,'data':f'下载任务【b{len(subs)}】后台执行中'})
         if p.endswith('/download/list'):
-            n=len(subs);return httpx.Response(200,json={'code':200,'data':[{'source':'orderList','id':str(n),'fileName':f'b{n}','status':'success','downloadUrl':'/export.xlsx'}]})
-        return httpx.Response(200,content=xlsx(headers,rows(['0001'] if len(subs)==1 else ['0003'])))
+            return httpx.Response(200,json={'code':200,'data':[
+                {'source':'orderList','id':str(n),'fileName':f'b{n}','status':'success','downloadUrl':f'/export{n}.xlsx'}
+                for n in range(1, len(subs) + 1)]})
+        return httpx.Response(200,content=xlsx(headers,rows(['0001'] if p=='/export1.xlsx' else ['0003'])))
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         result=capture_erp_bulk(Settings(_env_file=None,runtime_dir=tmp_path,erp_username='u',erp_password='p'),client=client,source="loss_allocatable",export_batch_size=2)
     assert not result['capture_complete']

@@ -183,6 +183,7 @@ class OnlineState(BaseModel):
     retail_price: FiniteDecimal
     is_local_shop: StrictBool = False
     # 销售系统发往平台的 price.amount 使用税前口径。
+    tax_exclusive_price: FiniteDecimal | None = None
     sales_vat_percent: FiniteDecimal | None = None
     cross_border_logistics_cost: FiniteDecimal | None = None
     # 没有活动折扣时来源须传 None。零元售价由引擎识别为异常数据。
