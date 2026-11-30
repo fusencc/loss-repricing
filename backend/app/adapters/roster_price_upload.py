@@ -36,7 +36,8 @@ class RosterPriceTransport:
             if money(authorization['upload_price']) != decision.upload_price:
                 return LookupResult('unknown', message='授权金额与本次执行不一致')
             adapter = self._single(execution_id, authorization)
-            _, _, matches = adapter._task_evidence(execution_id, decision.key, task_id)
+            _, _, matches = adapter._task_evidence(execution_id, decision.key, task_id,
+                                                    upload_column=decision.upload_column)
             if len(matches) != 1:
                 return LookupResult('unknown', message='本次调价任务尚未唯一匹配，只查询不重传')
             return adapter._task_outcome(matches[0])

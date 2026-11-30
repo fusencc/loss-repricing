@@ -501,7 +501,7 @@ def _decide(
         "selected_row_id": selected, "unit_loss": unit_loss, "loss_currency": loss_currency,
         "station_loss": station_loss, "current_actual": current, "discount": discount,
         "target_actual": target_actual, "upload_price": upload_price,
-        "predicted_profit": rounded_profit, "upload_column": contract.upload_column,
+        "predicted_profit": rounded_profit, "upload_column": online.upload_column_for(contract.upload_column),
     }
     # 越南站按合同进档；2 越南盾容差用于上传后的实际售价核对。
     if upload_price <= 0 or (key.site != "VN" and error_ratio > MoneyRatio(tolerance)):

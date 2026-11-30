@@ -12,13 +12,14 @@ UPLOAD_HEADERS = (
     "海外仓税前价格", "直发仓税前价格", "海外仓税后价格", "直发仓税后价格",
 )
 VAT_UPLOAD_COLUMNS = frozenset(UPLOAD_HEADERS[index] for index in (4, 7, 8))
+PRICE_UPLOAD_COLUMNS = VAT_UPLOAD_COLUMNS | {UPLOAD_HEADERS[3]}
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def price_upload_workbook(decision: Decision, shop_label: str) -> BytesIO:
     price = decision.upload_price
     column = decision.upload_column
-    if column not in VAT_UPLOAD_COLUMNS or price is None or not price.is_finite() or price <= 0:
+    if column not in PRICE_UPLOAD_COLUMNS or price is None or not price.is_finite() or price <= 0:
         raise ValueError("模板列或上传价格无效")
     # XLSX 数值单元格精度有限。异常价格无法在模板原样表达时，在提交前关闭执行。
     significant_digits = "".join(str(digit) for digit in price.as_tuple().digits).rstrip("0")

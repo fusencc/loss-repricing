@@ -19,7 +19,7 @@ from app.adapters.sales_read import retry_sales_read
 from app.adapters.transport_privacy import private_request
 from app.domain.engine import BEIJING, SITE_CURRENCIES
 from app.domain.money import MoneyRatio
-from app.domain.types import VariantKey, RecentPriceLog
+from app.domain.types import VariantKey, RecentPriceLog, TAX_EXCLUSIVE_UPLOAD_COLUMN, TAX_INCLUSIVE_UPLOAD_COLUMN
 from app.services.erp_capture_store import write_json, write_verified
 
 VERSION = 'official-price-log-20261117-v1'
@@ -102,8 +102,16 @@ def capture_official_price_logs(settings, key: VariantKey, shop_name: str, busin
     return result
 
 
+def upload_log_amount_field(upload_column):
+    return 'priceNew' if upload_column == TAX_EXCLUSIVE_UPLOAD_COLUMN else 'priceIncludeVat'
+
+
+def uploaded_price_record_field(upload_column):
+    return 'uploaded_tax_exclusive' if upload_column == TAX_EXCLUSIVE_UPLOAD_COLUMN else 'uploaded_tax_inclusive'
+
+
 def build_price_record(execution_id, key, shop_name, uploaded_price, log, current,
-                       observed_at, official, *, submitted_at=None):
+                       observed_at, official, *, submitted_at=None, upload_column=TAX_INCLUSIVE_UPLOAD_COLUMN):
     """四价分开：持久上传意图、调价日志税前价、平台当前含税价、销售当前营销价。
 
 observed_at是本次完成回读的时间，不是平台源更新时间或执行生效时间。
@@ -115,12 +123,13 @@ observed_at是本次完成回读的时间，不是平台源更新时间或执行
                 or official.get('shop_name')!=shop_name))
             or any(current.get(n)!=getattr(key,n) for n in ('shop_id','product_id','item_id'))
             or current.get('currency')!=SITE_CURRENCIES[key.site]
-            or money(log['priceIncludeVat'])!=uploaded_price):
+            or money(log[upload_log_amount_field(upload_column)])!=uploaded_price):
         raise ValueError('价格存档的执行目标、币种或上传意图不一致')
     if observed_at.tzinfo is None: raise ValueError('价格观察时间缺少时区')
     currency = current['currency']
+    uploaded_field = uploaded_price_record_field(upload_column)
     definitions = {
-        'uploaded_tax_inclusive': (uploaded_price, 'execution.request.upload_price', 'local_execution_record'),
+        uploaded_field: (uploaded_price, 'execution.request.upload_price', 'local_execution_record'),
         'tax_exclusive': (log['priceNew'], 'operationLog.priceNew', 'sales_operation_log'),
         'actual_tax_inclusive': (current['retail'], 'platform.skus.price.sale_price / company.priceIncludeVat', 'current_platform_and_company'),
         'marketing': (current['actual'], current.get('marketing_source_field', 'company.marketPrice'),
@@ -132,7 +141,7 @@ observed_at是本次完成回读的时间，不是平台源更新时间或执行
         prices[name] = {'amount':format(amount,'f'), 'currency':currency,
             'currency_source':'current_platform_and_company_identity', 'source':source, 'source_field':field,
             'observed_at':observed_at.isoformat(), 'time_basis':'local_read_observation'}
-    prices['uploaded_tax_inclusive']['submitted_at'] = submitted_at
+    prices[uploaded_field]['submitted_at'] = submitted_at
     latest = (official or {}).get('latest_success_query', {})
     comparison = 'unavailable'
     if latest.get('status')=='ok':

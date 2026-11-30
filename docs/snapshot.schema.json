@@ -211,6 +211,11 @@
           ],
           "title": "Retail Price"
         },
+        "is_local_shop": {
+          "default": false,
+          "title": "Is Local Shop",
+          "type": "boolean"
+        },
         "sales_vat_percent": {
           "anyOf": [
             {

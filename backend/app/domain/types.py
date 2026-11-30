@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, StrictInt, StrictStr
+from pydantic import AwareDatetime, BaseModel, Field, StrictBool, StrictInt, StrictStr
 
 from .money import MoneyRatio
 from .price_reference import SkuPriceReference
@@ -17,6 +17,9 @@ Source = Literal["loss_allocatable", "loss_pending", "blocked_allocatable", "blo
 PriceRounding = Literal["ROUND_HALF_UP", "ROUND_DOWN", "ROUND_UP"]
 DecisionStatus = Literal["不调价", "待处理", "待核验", "已核验"]
 FiniteDecimal = Annotated[Decimal, Field(allow_inf_nan=False)]
+
+TAX_EXCLUSIVE_UPLOAD_COLUMN = "税前价格"
+TAX_INCLUSIVE_UPLOAD_COLUMN = "税后价格"
 
 # 2026-11-20 用户确认：完整在线利润率统一最低 1%，直发与海外仓共用。
 ONLINE_PROFIT_MINIMUM_MARGIN = Decimal("0.01")
@@ -178,6 +181,7 @@ class OnlineState(BaseModel):
     main_sku: StrictStr
     currency: StrictStr
     retail_price: FiniteDecimal
+    is_local_shop: StrictBool = False
     # 销售系统发往平台的 price.amount 使用税前口径。
     sales_vat_percent: FiniteDecimal | None = None
     cross_border_logistics_cost: FiniteDecimal | None = None
@@ -202,6 +206,9 @@ class OnlineState(BaseModel):
     # 接口确实提供时才映射；缺失不推断没有人工改价，也不猜测操作者。
     price_version: StrictStr | None = None
     last_changed_at: AwareDatetime | None = None
+
+    def upload_column_for(self, site_upload_column: str) -> str:
+        return TAX_EXCLUSIVE_UPLOAD_COLUMN if self.is_local_shop else site_upload_column
 
     def actual_price_and_discount(self) -> tuple[Decimal, MoneyRatio] | None:
         """成交价取来源实价。来源提供 OFF 时，提价按该百分数保持折扣。"""

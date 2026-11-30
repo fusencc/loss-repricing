@@ -155,12 +155,14 @@ def test_confirmed_terminal_failure_is_not_a_permanent_submission_lock():
 
 
 
-def test_user_approved_rounding_runs_the_shared_engine_to_an_archivable_price():
+@pytest.mark.parametrize('mainland_id, upload_column', [(0, '税前价格'), (1, '税后价格')])
+def test_user_approved_rounding_runs_the_shared_engine_to_an_archivable_price(mainland_id, upload_column):
     from app.adapters.live_online_preparation import prepare_online_states
     from app.domain.types import Snapshot,OnlineState,SiteContract,SourceLine
     from app.domain.engine import evaluate
     from app.adapters.normalization import source_time
     c,t,s=sources();s['platform']['records'][0]['company_activity_locked']=False
+    s['platform']['records'][0]['company_parent']['mainlandId'] = mainland_id
     bundle=prepare_online_states(c,t,**s);state=OnlineState.model_validate(bundle['online'][0]['state'])
     lines=[SourceLine(row_id='R1',order_id='O1',source=name,key=state.key,main_sku=state.main_sku,quantity=Decimal(1),
         loss_amount=Decimal('-0.2949'),currency='CNY',basis='order',allocation_reliable=True,
@@ -173,6 +175,7 @@ def test_user_approved_rounding_runs_the_shared_engine_to_an_archivable_price():
     decision=evaluate(snapshot,source_time(bundle['evaluated_at']))[0]
     # 1%下限：((1.0557+.0532+1.4503)/.1042)/(.649589-.01)，五折上传向上进档。
     assert decision.ready and decision.upload_price==Decimal('76.81')
+    assert decision.upload_column == upload_column
     assert Decimal(decision.trace['online_profit']['rounded_margin']) >= Decimal('.01')
     assert decision.target_actual>=Decimal('33.556') and decision.predicted_profit>=0
 

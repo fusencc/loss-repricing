@@ -30,9 +30,10 @@ from app.adapters.transport_privacy import private_request
 from app.domain.money import MoneyRatio
 from app.domain.price_reference import saved_price_limit
 from app.domain.engine import SITE_CURRENCIES
-from app.domain.types import OnlineState, SiteContract, Snapshot, VariantKey, FeeModel
+from app.domain.types import (OnlineState, SiteContract, Snapshot, VariantKey, FeeModel,
+                              TAX_EXCLUSIVE_UPLOAD_COLUMN, TAX_INCLUSIVE_UPLOAD_COLUMN)
 from app.services.local_price_history import capture_local_price_history
-from app.adapters.official_price_logs import capture_recent_price_changes
+from app.adapters.official_price_logs import capture_recent_price_changes, upload_log_amount_field
 from app.services.erp_capture_store import write_verified
 from app.services.store import BEIJING, utcnow
 
@@ -48,12 +49,14 @@ def validate_authorization(authorization, key, upload_price):
         raise ValueError('不符合当日单商品、币种及精确金额授权')
 
 
-def verify_price_evidence(authorization, previous_ids, log, detail, current, expected_actual):
+def verify_price_evidence(authorization, previous_ids, log, detail, current, expected_actual, *,
+                          upload_column=TAX_INCLUSIVE_UPLOAD_COLUMN):
     a, k = authorization, authorization['key']
+    amount_field = upload_log_amount_field(upload_column)
     if (str(log['id']) in previous_ids or log.get('type') != 2 or log.get('status') != 2
             or log.get('shopName') != a['shop_name'] or log.get('productId') != k['product_id']
-            or log.get('sellerSkuId') != k['item_id'] or money(log['priceIncludeVat']) != money(a['upload_price'])):
-        raise ValueError('缺少本次新增且同目标同含税价的成功任务')
+            or log.get('sellerSkuId') != k['item_id'] or money(log[amount_field]) != money(a['upload_price'])):
+        raise ValueError('缺少本次新增且同目标同上传金额的成功任务')
     body, reply = detail['requestBody'], detail['responseResult']
     if isinstance(body, str): body = json.loads(body)
     if isinstance(reply, str): reply = json.loads(reply)
@@ -63,7 +66,9 @@ def verify_price_evidence(authorization, previous_ids, log, detail, current, exp
         raise ValueError('平台回执没有确认本SKU及任务税前价格')
     retail, uploaded = money(current['retail']), money(a['upload_price'])
     retail_matches = retail == uploaded
-    if not retail_matches and abs(retail-uploaded) <= Decimal('.01'):
+    if upload_column == TAX_EXCLUSIVE_UPLOAD_COLUMN:
+        retail_matches = retail_matches and money(current['tax_exclusive']) == uploaded
+    elif not retail_matches and abs(retail-uploaded) <= Decimal('.01'):
         # PH、MY及2026-11-19 TH实测：税前请求/回读相同，含税价由税前+物流乘当前VAT向上取分。
         # 只解释有完整构成证据的一分差；营销价0.02容限仍独立校验。
         net, logistics, vat = (money(current[n]) for n in ('tax_exclusive','logistics','vat_percent'))
@@ -249,7 +254,8 @@ class ManualLiveAdapter:
             return SubmitResult('unknown', message='已有上传意图，仅核验，不重传')
         try:
             validate_authorization(self.authorization, decision.key, decision.upload_price)
-            if (not self.settings.live_submit_enabled or not decision.ready or decision.upload_column != '税后价格'):
+            if (not self.settings.live_submit_enabled or not decision.ready
+                    or decision.upload_column not in (TAX_EXCLUSIVE_UPLOAD_COLUMN, TAX_INCLUSIVE_UPLOAD_COLUMN)):
                 raise ValueError('真实开关或单商品上传字段无效')
             intent = {'execution_id': execution_id, 'authorization': self.authorization, 'decision': decision.model_dump(mode='json'),
                 'previous_log_ids': previous_log_ids, 'created_at': utcnow().isoformat()}
@@ -269,7 +275,7 @@ class ManualLiveAdapter:
         write_verified(self.directory / ('upload-response-'+execution_id+'.json'), value)
         return HttpAdapter._upload_result(value, {'single_data_row_number': 2})
 
-    def _task_evidence(self, execution_id, key, task_id=None, *, through=None):
+    def _task_evidence(self, execution_id, key, task_id=None, *, through=None, upload_column=None):
         intent = json.loads((self.directory / ('intent-'+execution_id+'.json')).read_text())
         if key != self.key or intent['authorization'] != self.authorization:
             raise ValueError('核验身份冲突')
@@ -278,11 +284,14 @@ class ManualLiveAdapter:
         rows = self._logs(through=through) if task_id and through else self._logs()
         previous = set(intent['previous_log_ids'])
         new_rows = [r for r in rows if str(r['id']) not in previous]
+        if upload_column is None:
+            upload_column = intent['decision']['upload_column']
+        amount_field = upload_log_amount_field(upload_column)
         matches = [r for r in new_rows if r.get('type') == 2 and r['id'] not in (None, '')
             and (task_id is None or str(r['id']) == task_id)
             and r.get('shopName') == a['shop_name'] and r.get('productId') == key.product_id
-            and r.get('sellerSkuId') == key.item_id and r.get('priceIncludeVat') is not None
-            and money(r['priceIncludeVat']) == money(a['upload_price'])]
+            and r.get('sellerSkuId') == key.item_id and r.get(amount_field) is not None
+            and money(r[amount_field]) == money(a['upload_price'])]
         return intent, new_rows, matches
 
     @staticmethod
@@ -346,7 +355,9 @@ class ManualLiveAdapter:
             if v.get('marketPrice') in (None, ''):
                 current['marketing_source_field'] = 'company.priceIncludeVat (confirmed_no_activity)'
             expected = money(intent['decision']['trace']['rounded_actual'])
-            actual = verify_price_evidence(a, intent['previous_log_ids'], log, detail['datas'], current, expected)
+            upload_column = intent['decision']['upload_column']
+            actual = verify_price_evidence(a, intent['previous_log_ids'], log, detail['datas'], current, expected,
+                                           upload_column=upload_column)
             full = FeeModel.model_validate(intent['decision']['trace']['online_rows'][0]['profit_check']['model'])
             upper = saved_price_limit(intent['decision']['trace'])
             actual_check = full.evaluate(MoneyRatio(actual))
@@ -364,7 +375,7 @@ class ManualLiveAdapter:
                 logging.getLogger(__name__).warning('回读辅助官方统计不可用：%s', type(exc).__name__)
                 official = None  # 辅助统计不可用不否定已绑定的成功任务与平台实价。
             price_record = build_price_record(execution_id, k, a['shop_name'], money(a['upload_price']),
-                log, current, observed, official, submitted_at=submitted_at)
+                log, current, observed, official, submitted_at=submitted_at, upload_column=upload_column)
             write_verified(self.directory / ('price-record-'+execution_id+'-'+uuid4().hex+'.json'), price_record)
             write_verified(self.directory / ('verified-'+execution_id+'.json'), {'log': log, 'current': current,
                 'actual_profit': str(actual_check.profit.decimal()),
@@ -373,9 +384,14 @@ class ManualLiveAdapter:
                 'observed_at': observed.isoformat(),
                 'freshness_basis': '提交前价格及日志基线+本次新增任务平台成功回执+提交后平台及公司价格一致',
                 'platform_update_time': control['data'].get('update_time')})
+            if upload_column == TAX_EXCLUSIVE_UPLOAD_COLUMN:
+                message = (f"平台任务{log['id']}成功，上传税前价{a['upload_price']}，"
+                           f"回读零售价{current['retail']}，营销价{actual}，在线利润已记录")
+            else:
+                message = ('平台任务'+str(log['id'])+'成功；上传含税'+a['upload_price']+'，回读含税'+str(current['retail'])+
+                           '，营销价'+str(actual)+'；税前及物流换算已核对，在线利润已记录')
             return LookupResult('accepted', actual, observed, None, 'actual_including_vat',
-                '平台任务'+str(log['id'])+'成功；上传含税'+a['upload_price']+'，回读含税'+str(current['retail'])+
-                '，营销价'+str(actual)+'；税前及物流换算已核对，在线利润已记录', price_record=price_record)
+                                message, price_record=price_record)
         except Exception as exc:
             summary = re.sub(r'https?://\S+', '[URL]', str(exc))[:240]
             return LookupResult('unknown', message='当前生效证据尚未齐备（'+type(exc).__name__+'：'+summary+'），仅核验')

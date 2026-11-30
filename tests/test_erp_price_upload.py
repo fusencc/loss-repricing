@@ -30,15 +30,18 @@ from fake_adapter import DemoAdapter
     (False, 'changed_retail', 'accepted'), (False, 'logs_unavailable', 'blocked'),
     (True, 'preflight_recovers', 'accepted'),
 ])
-def test_single_department_upload_and_task_only_lookup(tmp_path, monkeypatch, response_lost, readback, expected_status):
+@pytest.mark.parametrize('is_local_shop', [False, True])
+def test_single_department_upload_and_task_only_lookup(tmp_path, monkeypatch, response_lost, readback, expected_status, is_local_shop):
     now = datetime.now(timezone.utc)
     day = now.astimezone(BEIJING).date()
     snapshot = DemoAdapter(tmp_path).collect(day)
-    online = snapshot.online[0]
+    online = snapshot.online[0].model_copy(update={"is_local_shop": is_local_shop})
+    snapshot.online[0] = online
     online.discount_off_percent = Decimal(0)
     online.marketing_price = online.retail_price
     key = online.key
     decision = next(row for row in evaluate(snapshot, snapshot.as_of) if row.ready and row.key == key)
+    assert decision.upload_column == ("税前价格" if is_local_shop else "税后价格")
     shop = '部门测试店'
     sent = []
     live_reads = []
@@ -47,7 +50,8 @@ def test_single_department_upload_and_task_only_lookup(tmp_path, monkeypatch, re
     live_actual = (live_retail * Decimal('.90')).quantize(Decimal('.01'))
     assert live_actual != decision.upload_price
     task = {'id': 'new', 'type': 2, 'status': 2, 'shopName': shop, 'productId': key.product_id,
-            'sellerSkuId': key.item_id, 'priceIncludeVat': str(decision.upload_price)}
+            'sellerSkuId': key.item_id, 'priceIncludeVat': None if is_local_shop else str(decision.upload_price),
+            'priceNew': str(decision.upload_price) if is_local_shop else str(decision.upload_price - 1)}
 
     def request(req):
         if req.url.path == LOGIN_PATH:
@@ -118,8 +122,10 @@ def test_single_department_upload_and_task_only_lookup(tmp_path, monkeypatch, re
     book = load_workbook(io.BytesIO(next(body.iter_parts()).get_payload(decode=True)))
     try:
         values = [cell.value for cell in book.active[2]]
-        assert values[:4] == [shop, key.product_id, key.item_id, None]
-        assert Decimal(str(values[4])) == decision.upload_price
+        assert values[:3] == [shop, key.product_id, key.item_id]
+        upload_index = 3 if is_local_shop else 4
+        assert Decimal(str(values[upload_index])) == decision.upload_price
+        assert values[7 - upload_index] is None
         assert values[5:] == [None] * 4
     finally:
         book.close()

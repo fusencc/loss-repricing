@@ -7,25 +7,28 @@ from uuid import uuid4
 
 from app.db import transaction
 from app.adapters.normalization import money
+from app.adapters.official_price_logs import uploaded_price_record_field
 from app.domain.engine import SITE_CURRENCIES
-from app.domain.types import VariantKey
+from app.domain.types import VariantKey, TAX_EXCLUSIVE_UPLOAD_COLUMN, TAX_INCLUSIVE_UPLOAD_COLUMN
 from app.models import Execution, Item, Batch, Audit
 from app.services.erp_capture_store import write_verified
 from app.services.store import stamp
 
 
-def validate_price_record_binding(record, execution_id, key, uploaded_price, marketing_price):
+def validate_price_record_binding(record, execution_id, key, uploaded_price, marketing_price, *,
+                                  upload_column=TAX_INCLUSIVE_UPLOAD_COLUMN):
     """外部证据入库前核对执行身份及四价，避免正确执行关联到别的商品档案。"""
     if (record.get('schema_version')!='execution-price-record-v1' or record.get('execution_id')!=execution_id
             or record.get('key')!=key.model_dump(mode='json')):
         raise ValueError('价格记录与本次执行身份不一致')
     prices=record['prices']
-    if set(prices)!={'uploaded_tax_inclusive','tax_exclusive','actual_tax_inclusive','marketing'}:
+    uploaded_field = uploaded_price_record_field(upload_column)
+    if set(prices)!={uploaded_field,'tax_exclusive','actual_tax_inclusive','marketing'}:
         raise ValueError('价格记录缺少四种独立口径')
     for value in prices.values():
         if money(value['amount'])<=0 or value['currency']!=SITE_CURRENCIES[key.site] or not value.get('source_field'):
             raise ValueError('价格记录的金额、币种或来源无效')
-    if money(prices['uploaded_tax_inclusive']['amount'])!=uploaded_price or money(prices['marketing']['amount'])!=marketing_price:
+    if money(prices[uploaded_field]['amount'])!=uploaded_price or money(prices['marketing']['amount'])!=marketing_price:
         raise ValueError('价格记录与原始上传意图或实际回读不一致')
 
 
@@ -48,7 +51,9 @@ def archive_verified_price_record(factory, adapter, execution_id, directory):
             or record.get('key')!=key.model_dump(mode='json')
             or record.get('schema_version')!='execution-price-record-v1'):
         raise ValueError('未取得与原执行绑定的四价及官方日志证据')
-    validate_price_record_binding(record,execution_id,key,Decimal(request['upload_price']),result.actual_price)
+    upload_column = request['upload_column']
+    validate_price_record_binding(record,execution_id,key,Decimal(request['upload_price']),result.actual_price,
+                                  upload_column=upload_column)
     prices = record['prices']
     archive_id = 'price-record-'+uuid4().hex
     archive = Path(directory)/archive_id
@@ -57,7 +62,8 @@ def archive_verified_price_record(factory, adapter, execution_id, directory):
     write_verified(archive/'original-verification.json',{k:v for k,v in original.items() if k!='price_record'})
     official = record['official_queries']
     write_verified(archive/'official-queries.json',official)
-    rows = [('上传含税价','uploaded_tax_inclusive'),('日志税前价','tax_exclusive'),
+    uploaded_label = '上传税前价' if upload_column == TAX_EXCLUSIVE_UPLOAD_COLUMN else '上传含税价'
+    rows = [(uploaded_label, uploaded_price_record_field(upload_column)), ('日志税前价','tax_exclusive'),
             ('平台实际含税零售价','actual_tax_inclusive'),('营销价','marketing')]
     lines = ['官方提价日志及四种价格存档', '执行ID：'+execution_id, '店铺：'+record['shop_name'],
              '产品ID：'+key.product_id, '子商品ID：'+key.item_id, '子SKU：'+key.sku,

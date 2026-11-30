@@ -1,4 +1,4 @@
-"""按部门算价结果上传单商品含税价，仅查询本次调价任务结果。"""
+"""按部门算价结果上传单商品价格，仅查询本次调价任务结果。"""
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
@@ -69,7 +69,8 @@ class ErpPriceTransport:
                 return LookupResult('unknown', message='执行金额与上传记录不一致')
             adapter = self._single(execution_id, authorization)
             today = utcnow().astimezone(BEIJING).date().isoformat()
-            _, _, matches = adapter._task_evidence(execution_id, decision.key, task_id, through=today)
+            _, _, matches = adapter._task_evidence(execution_id, decision.key, task_id, through=today,
+                                                    upload_column=decision.upload_column)
             if len(matches) != 1:
                 return LookupResult('unknown', message='本次调价任务尚未唯一匹配')
             return adapter._task_outcome(matches[0])

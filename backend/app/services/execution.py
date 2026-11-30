@@ -655,7 +655,7 @@ class PricingService:
                 if not task_only and result.price_record is not None:
                     from app.services.price_log_archive import validate_price_record_binding
                     validate_price_record_binding(result.price_record, execution.id, decision.key,
-                        decision.upload_price, result.actual_price)
+                        decision.upload_price, result.actual_price, upload_column=decision.upload_column)
                 difference_ratio = None
                 if (not task_only and result.status == "accepted" and result.actual_price is not None
                         and result.actual_price.is_finite() and result.actual_price > 0):

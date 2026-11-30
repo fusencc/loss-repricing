@@ -115,7 +115,7 @@ def test_explicit_row_rejection_requires_unchanged_price_and_no_new_task(tmp_pat
     a = {**auth(), 'baseline_retail': '35', 'baseline_actual': '14'}
     key = VariantKey.model_validate(a['key'])
     adapter = module.ManualLiveAdapter(Settings(_env_file=None), a, tmp_path)
-    (tmp_path/'intent-one.json').write_text(json.dumps({'authorization':a, 'previous_log_ids':[]}))
+    (tmp_path/'intent-one.json').write_text(json.dumps({'authorization':a, 'previous_log_ids':[], 'decision':{'upload_column':'税后价格'}}))
     (tmp_path/'upload-response-one.json').write_text(json.dumps({'resp_code':0,'resp_msg':'上传完成,第1行店铺名不存在;'}))
     adapter._logs = lambda: []
     raw = {'acquisition_complete':True,'records':[{
@@ -195,7 +195,7 @@ def test_live_lookup_uses_saved_reference_priority_instead_of_profit_veto(tmp_pa
                              'exact_upper_actual':{'numerator':'35','denominator':'1'}}
     submitted_at=datetime.now(timezone.utc).isoformat()
     (tmp_path/'intent-one.json').write_text(json.dumps({'authorization':a,'previous_log_ids':[],
-        'created_at':submitted_at,'decision':{'trace':trace}}))
+        'created_at':submitted_at,'decision':{'upload_column':'税后价格','trace':trace}}))
     adapter=module.ManualLiveAdapter(Settings(_env_file=None),a,tmp_path)
     adapter._logs=lambda:[log]
     adapter._request=lambda *args,**kwargs:{'resp_code':0,'datas':detail}
@@ -224,3 +224,24 @@ def test_live_lookup_uses_saved_reference_priority_instead_of_profit_veto(tmp_pa
         assert saved['actual_profit']=='-16.513'
         assert saved['minimum_margin_required'] is False and saved['online_margin_passed'] is False
         assert result.price_record['prices']['marketing']['amount']=='34.87'
+
+
+def test_local_shop_receipt_matches_tax_exclusive_amount_and_current_price():
+    a, log, detail, current = evidence()
+    log.update(priceIncludeVat=None)
+    current.update(tax_exclusive='87.18', logistics='545', vat_percent='15.56')
+    column = '税前价格'
+    assert verify_price_evidence(a, [], log, detail, current, Decimal('34.872'),
+                                 upload_column=column) == Decimal('34.87')
+    with pytest.raises(ValueError):
+        verify_price_evidence(a, [], log, detail, {**current, 'tax_exclusive': '87.17'},
+                              Decimal('34.872'), upload_column=column)
+    from app.adapters.official_price_logs import build_price_record
+    from app.services.price_log_archive import validate_price_record_binding
+
+    key = VariantKey.model_validate(a['key'])
+    record = build_price_record('execution', key, a['shop_name'], Decimal('87.18'), log, current,
+                                datetime.now(timezone.utc), None, upload_column=column)
+    validate_price_record_binding(record, 'execution', key, Decimal('87.18'), Decimal('34.87'),
+                                  upload_column=column)
+    assert record['prices']['uploaded_tax_exclusive']['amount'] == '87.18'

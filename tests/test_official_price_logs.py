@@ -162,7 +162,7 @@ def test_manual_lookup_collects_official_logs_and_returns_four_prices(tmp_path,m
     log,current,official=inputs()
     a={'key':KEY.model_dump(mode='json'),'shop_name':'testPH','currency':'PHP','upload_price':'87.18','discount_percent_off':'60'}
     intent={'authorization':a,'previous_log_ids':[],'created_at':'2026-11-17T01:48:17+00:00',
-        'decision':{'trace':{'rounded_actual':'34.872','online_rows':[{'profit_check':{'model':{
+        'decision':{'upload_column':'税后价格','trace':{'rounded_actual':'34.872','online_rows':[{'profit_check':{'model':{
             'revenue_factor':'0.64','fixed_cost':'20','fixed_cost_divisor':'1','version':'test','verified':True}}}]}}}
     (tmp_path/'intent-execution-1.json').write_text(json.dumps(intent))
     adapter=module.ManualLiveAdapter(Settings(_env_file=None),a,tmp_path)

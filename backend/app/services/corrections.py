@@ -95,7 +95,7 @@ def manual_decision(snapshot, online, desired, reason, correction_id, now):
         raise ValueError("修正价按站点档位舍入后超出实际售价误差")
     return Decision(key=key,status="待处理",ready=True,reason_code="manual_correction",
         reason="已授权人工修正："+reason,source_row_ids=[],current_actual=current,discount=discount.decimal(),
-        target_actual=desired,upload_price=upload,predicted_profit=rounded_check.profit.decimal(),upload_column=contract.upload_column,
+        target_actual=desired,upload_price=upload,predicted_profit=rounded_check.profit.decimal(),upload_column=online.upload_column_for(contract.upload_column),
         trace={"formula_version":"manual-online-margin-reference-priority-v6","minimum_margin":str(ONLINE_PROFIT_MINIMUM_MARGIN),
                "minimum_margin_required":upper is None,"correction_id":correction_id,
                "business_date":today.isoformat(),"evaluated_at":now.isoformat(),

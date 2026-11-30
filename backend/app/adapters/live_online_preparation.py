@@ -199,6 +199,7 @@ def prepare_online_states(capture,targets,*,sales,platform,local_history,fixed_f
                 for row in local_history['protections'])
             state=ReviewedOnlineState.model_validate({'key':key.model_dump(mode='json'),'main_sku':target['main_sku'],
                 'currency':currency,'retail_price':format(retail,'f'),'marketing_price':format(actual,'f'),
+                'is_local_shop': type(parent.get('mainlandId')) is int and parent['mainlandId'] == 0,
                 'sales_vat_percent': (export_values.get('VAT费率') if batch_export else parent.get('taxVatRate')),
                 'cross_border_logistics_cost': (export_values.get('跨境物流成本') if batch_export
                                                 else variant.get('logisticsCost')),
