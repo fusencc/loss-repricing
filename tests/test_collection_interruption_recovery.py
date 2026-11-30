@@ -219,8 +219,8 @@ def test_persistent_query_failure_is_bounded_and_keeps_bound_task(monkeypatch, f
             sales._export_file(client, auth, ['P1'], '集团二部',
                                checkpoint=lambda d: evidence.append(json.loads(json.dumps(d))))
     assert calls.count(sales.EXPORT) == 1
-    assert query_times == list(range(0, 90, 5))
-    assert len(evidence[-1]['read_failures']) == (90 - failure_at) // 5
+    assert query_times == list(range(0, failure_at + 90, 5))
+    assert len(evidence[-1]['read_failures']) == 18
     assert evidence[-1]['state'] == 'read_failed'
     assert evidence[-1]['task_id'] == 'original-task'
 

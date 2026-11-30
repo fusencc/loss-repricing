@@ -90,8 +90,8 @@ def _parse_export(content, ids, bloc):
     return rows
 
 
-def _export_file(client, auth, ids, bloc, *, checkpoint=None):
-    """只创建一次导出；临时查询失败继续跟踪，任务证据与成功文件分开落盘。"""
+def _export_steps(client, auth, ids, bloc, *, checkpoint=None):
+    """绑定前串行查询；绑定后 yield 让其他批次继续，本任务下次从原 ID 续取。"""
     task_id, previous = None, set()
     state = {'state': 'not_submitted', 'task_id': None, 'previous_task_ids': [],
              'product_ids': list(ids), 'bloc': bloc, 'read_failures': []}
@@ -118,8 +118,8 @@ def _export_file(client, auth, ids, bloc, *, checkpoint=None):
 
     def read(call, stage, *, deadline=None):
         # 轮询原任务使用同一等待预算；提交前的列表读取和文件下载独立。
-        if deadline is None:
-            deadline = monotonic() + 90
+        retry_until = monotonic() + 90
+        deadline = min(retry_until, deadline) if deadline is not None else retry_until
         for attempt in range(19):
             try:
                 return call()
@@ -134,16 +134,20 @@ def _export_file(client, auth, ids, bloc, *, checkpoint=None):
                          and monotonic() + 5 < deadline
                          and not (isinstance(error, ValueError) and str(error) == 'sales_export_file_too_large'))
                 if retry:
-                    sleep(5)
+                    if task_id:
+                        yield
+                    else:
+                        sleep(5)
                 if not retry or monotonic() >= deadline:
                     save(state='read_failed', stage=stage)
                     raise
 
-    def tasks(*, deadline=None):
+    def tasks(*, deadline=None, page=1):
         # 11/25 真实任务页已验证支持100条；扩大观察窗口，减少并发导出挤出本任务。
-        return read(lambda: post(TASKS, {'page': 1, 'limit': 100})['data'], 'task_query', deadline=deadline)
+        return read(lambda: post(TASKS, {'page': page, 'limit': 100})['data'], 'task_query', deadline=deadline)
 
-    previous = {str(row['id']) for row in tasks()}
+    existing = yield from tasks()
+    previous = {str(row['id']) for row in existing}
     save(state='submitting', stage='submit')
     try:
         submitted = post(EXPORT, {'blocNames': [bloc], 'productIdStr': ' '.join(ids),
@@ -156,14 +160,16 @@ def _export_file(client, auth, ids, bloc, *, checkpoint=None):
         raise
     task_id = submitted.get('id') or submitted.get('taskId') if isinstance(submitted, dict) else None
     save(state='accepted', stage='task_query')
-    deadline = monotonic() + 90
-    while monotonic() < deadline:
-        candidates = [
-            row for row in tasks(deadline=deadline)
-            if row.get('taskType') == 1 and (
-                str(row['id']) == str(task_id) if task_id else str(row['id']) not in previous
-            )
-        ]
+    deadline = monotonic() + 180
+    while True:
+        page = 1
+        while True:
+            records = yield from tasks(deadline=deadline, page=page)
+            candidates = [row for row in records if row.get('taskType') == 1 and
+                          (str(row['id']) == str(task_id) if task_id else str(row['id']) not in previous)]
+            if candidates or not task_id or len(records) < 100 or monotonic() >= deadline:
+                break
+            page += 1
         if len(candidates) > 1:
             raise ValueError('sales_export_task_ambiguous')
         if candidates:
@@ -188,13 +194,28 @@ def _export_file(client, auth, ids, bloc, *, checkpoint=None):
                             if len(content) > MAX_DOWNLOAD_BYTES:
                                 raise ValueError('sales_export_file_too_large')
                     return bytes(content)
-                content = read(download, 'download')
+                content = yield from read(download, 'download')
                 rows = _parse_export(content, set(ids), bloc)
                 save(state='downloaded', stage='complete', rows=len(rows), bytes=len(content))
                 return content, task_id, rows
-        sleep(5)
+        if monotonic() >= deadline:
+            break
+        if task_id:
+            yield
+        else:
+            sleep(5)
     save(state='pending', stage='task_query')
     raise ValueError('sales_export_timeout')
+
+
+def _export_file(client, auth, ids, bloc, *, checkpoint=None):
+    steps = _export_steps(client, auth, ids, bloc, checkpoint=checkpoint)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as finished:
+            return finished.value
+        sleep(5)
 
 
 def capture_sales_batch(settings, capture, candidates, shop_scopes, *, client=None, auth=None, progress=None):
@@ -237,6 +258,58 @@ def capture_sales_batch(settings, capture, candidates, shop_scopes, *, client=No
         }
         write_verified(result['artifact_file'], result)
         return result
+    def record_failure(batch, task_file, error):
+        issue = {'code': 'sales_batch_unavailable', 'product_ids': batch,
+                 'reason': str(error) if isinstance(error, ValueError) else type(error).__name__}
+        status = (error.response.status_code if isinstance(error, httpx.HTTPStatusError)
+                  else auth.stopped_http_status)
+        if status is not None:
+            issue['http_status'] = status
+        if task_file.exists():
+            saved_task = json.loads(task_file.read_text())
+            issue.update(stage=saved_task.get('stage'), task_id=saved_task.get('task_id'),
+                         task_evidence=str(task_file))
+        issues.append(issue)
+        persist()
+
+    def collect(offset, batch, task_file, steps):
+        try:
+            next(steps)
+            return False
+        except StopIteration as finished:
+            content, task_id, rows = finished.value
+        except (SourceUnavailable, httpx.HTTPError, ValueError, TypeError, KeyError) as error:
+            record_failure(batch, task_file, error)
+            return True
+        path = directory / f'{offset // BATCH_SIZE + 1:03d}.xlsx'
+        path.write_bytes(content)
+        files.append({'file': str(path), 'sha256': sha256(content).hexdigest(), 'task_id': str(task_id)})
+        matched = set()
+        for line, row in rows:
+            shop, product = row['店铺名称'], row['产品ID']
+            shop_ids = shops_by_product[product].get(shop, set())
+            if (len(shop_ids) != 1 or not _text(row['商品ID']) or not _text(row['站点'])
+                    or any(not _text(row[key], sku_text) for key in ('本地主sku', '本地子sku', '平台子sku'))):
+                continue
+            matched.add((product, shop))
+            parent = {'shopName': shop, 'shopId': next(iter(shop_ids)), 'productId': product,
+                      'bloc': row['集团'], 'localMainSku': row['本地主sku'], 'exportSite': row['站点']}
+            if parent not in parents:
+                parents.append(parent)
+            variants.append({**parent, 'sellerSkuId': row['商品ID'], 'localSellerSku': row['本地子sku'],
+                             'sellerSku': row['平台子sku'],
+                             'batch_pricing': {key: str(value) if type(value) is float else value
+                                               for key, value in row.items()},
+                             'export_ref': f'{source_id}/{path.name}:{line}'})
+        for product in batch:
+            for shop in shops_by_product[product]:
+                if (product, shop) not in matched:
+                    issues.append({'code': 'sales_export_shop_product_missing', 'product_id': product,
+                                   'shop': shop})
+        persist()
+        return True
+
+    pending = []
     try:
         persist()
         for offset in range(0, len(ids), BATCH_SIZE):
@@ -245,53 +318,18 @@ def capture_sales_batch(settings, capture, candidates, shop_scopes, *, client=No
                 progress(f'批量导出销售子SKU：第 {offset // BATCH_SIZE + 1} 批，{len(batch)} 个产品。')
             task_file = directory / f'{offset // BATCH_SIZE + 1:03d}-task.json'
             export_tasks.append(str(task_file))
-            def checkpoint(state):
-                write_verified(task_file, state)
-            try:
-                content, task_id, rows = _export_file(client, auth, batch, settings.erp_capture_bloc,
-                                                      checkpoint=checkpoint)
-            except (SourceUnavailable, httpx.HTTPError, ValueError, TypeError, KeyError) as error:
-                issue = {'code': 'sales_batch_unavailable', 'product_ids': batch,
-                         'reason': str(error) if isinstance(error, ValueError) else type(error).__name__}
-                status = (error.response.status_code if isinstance(error, httpx.HTTPStatusError)
-                          else auth.stopped_http_status)
-                if status is not None:
-                    issue['http_status'] = status
-                if task_file.exists():
-                    saved_task = json.loads(task_file.read_text())
-                    issue.update(stage=saved_task.get('stage'), task_id=saved_task.get('task_id'),
-                                 task_evidence=str(task_file))
-                issues.append(issue)
-                persist()
-                if isinstance(error, SourceUnavailable) or status in COLLECTION_STOP_STATUSES:
-                    break
-                continue
-            path = directory / f'{offset // BATCH_SIZE + 1:03d}.xlsx'
-            path.write_bytes(content)
-            files.append({'file': str(path), 'sha256': sha256(content).hexdigest(), 'task_id': str(task_id)})
-            matched = set()
-            for line, row in rows:
-                shop, product = row['店铺名称'], row['产品ID']
-                shop_ids = shops_by_product[product].get(shop, set())
-                if (len(shop_ids) != 1 or not _text(row['商品ID']) or not _text(row['站点'])
-                        or any(not _text(row[key], sku_text) for key in ('本地主sku', '本地子sku', '平台子sku'))):
-                    continue
-                matched.add((product, shop))
-                parent = {'shopName': shop, 'shopId': next(iter(shop_ids)), 'productId': product,
-                          'bloc': row['集团'], 'localMainSku': row['本地主sku'], 'exportSite': row['站点']}
-                if parent not in parents:
-                    parents.append(parent)
-                variants.append({**parent, 'sellerSkuId': row['商品ID'], 'localSellerSku': row['本地子sku'],
-                                 'sellerSku': row['平台子sku'],
-                                 'batch_pricing': {key: str(value) if type(value) is float else value
-                                                   for key, value in row.items()},
-                                 'export_ref': f'{source_id}/{path.name}:{line}'})
-            for product in batch:
-                for shop in shops_by_product[product]:
-                    if (product, shop) not in matched:
-                        issues.append({'code': 'sales_export_shop_product_missing', 'product_id': product,
-                                       'shop': shop})
-            persist()
+            def checkpoint(state, path=task_file):
+                write_verified(path, state)
+            steps = _export_steps(client, auth, batch, settings.erp_capture_bloc, checkpoint=checkpoint)
+            job = (offset, batch, task_file, steps)
+            if not collect(*job):
+                pending.append(job)
+            if auth.stopped_http_status is not None:
+                break
+        while pending:
+            pending = [job for job in pending if not collect(*job)]
+            if pending:
+                sleep(5)
         if variants and auth.stopped_http_status is None:
             try:
                 response = retry_sales_read(lambda: client.get(

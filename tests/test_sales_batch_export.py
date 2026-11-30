@@ -3,6 +3,36 @@ import pytest
 from app.adapters.sales_batch_export import select_export_candidates
 
 
+def test_export_polling_waits_180_seconds_without_resubmitting(monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+
+    from app.adapters import sales_batch_export as sales
+
+    elapsed = [0]
+    submissions, queries = [], []
+    monkeypatch.setattr(sales, 'monotonic', lambda: elapsed[0])
+    monkeypatch.setattr(sales, 'sleep', lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds))
+
+    def route(request):
+        if request.url.path == sales.EXPORT:
+            submissions.append(elapsed[0])
+            return httpx.Response(200, json={'resp_code': 0, 'datas': {'id': '1'}})
+        assert request.url.path == sales.TASKS
+        queries.append(elapsed[0])
+        return httpx.Response(200, json={'resp_code': 0, 'datas': {'data': []}})
+
+    auth = SimpleNamespace(collection_headers=lambda: {})
+    with httpx.Client(transport=httpx.MockTransport(route)) as client:
+        with pytest.raises(ValueError, match='sales_export_timeout'):
+            sales._export_file(client, auth, ['12345678901'], '样例集团')
+
+    assert elapsed[0] == 180
+    assert queries == [0, *range(0, 181, 5)]
+    assert submissions == [0]
+
+
 def test_select_export_candidates_deduplicates_and_rejects_mixed_margin():
     def row(order, amount, product):
         return {'orderid': order, 'fields': {'修正一次毛利': amount, 'item ID': product}}
@@ -250,3 +280,56 @@ def test_export_candidate_strict_order_margin(source):
     capture = {'groups': [{'source': source, 'rows': rows}]}
     expected = amounts[:3] if source.startswith('blocked_') else amounts[:1]
     assert set(select_export_candidates(capture, amounts)) == set(expected)
+
+def test_bound_export_does_not_delay_next_submission_or_retry_other_files(tmp_path, monkeypatch):
+    from pathlib import Path
+    from io import BytesIO
+    import json
+    import httpx
+    from openpyxl import Workbook
+    from app.adapters import sales_batch_export as sales
+    from app.config import Settings
+
+    monkeypatch.setattr(sales, 'BATCH_SIZE', 1)
+    monkeypatch.setattr(sales, 'sleep', lambda _: None)
+    submitted, downloads = [], []
+
+    def route(request):
+        path = request.url.path
+        if path.endswith('/token'):
+            return httpx.Response(200, json={'access_token': 'mock', 'expires_in': 3600})
+        if path == sales.EXPORT:
+            submitted.append(json.loads(request.content)['productIdStr'])
+            return httpx.Response(200, json={'resp_code': 0, 'datas': None})
+        if path == sales.TASKS:
+            rows = [{'id': p, 'taskType': 1, 'status': 3 if len(submitted) == 3 else 1,
+                     'excelUrl': f'http://121.46.237.218:19110/{p}'} for p in submitted]
+            return httpx.Response(200, json={'resp_code': 0, 'datas': {'data': rows}})
+        if path == sales.CURRENCY_RATES:
+            return httpx.Response(200, json=[])
+        product = path.lstrip('/')
+        downloads.append(product)
+        if product == 'B' and downloads.count('B') == 1:
+            raise httpx.ReadTimeout('temporary', request=request)
+        book = Workbook()
+        sheet = book.active
+        sheet.append(sales.COLUMNS)
+        row = dict(zip(('集团', '站点', '店铺名称', '产品ID', '商品ID', '本地主sku', '本地子sku', '平台子sku'),
+                       ('集团二部', 'PH', 'SHOP', product, product, product, product, product)))
+        sheet.append([row.get(k) for k in sales.COLUMNS])
+        data = BytesIO()
+        book.save(data)
+        book.close()
+        return httpx.Response(200, content=data.getvalue())
+
+    settings = Settings(_env_file=None, runtime_dir=tmp_path, vendor_username='u', vendor_password='p',
+                        sales_request_interval_seconds=0)
+    with httpx.Client(transport=httpx.MockTransport(route)) as client:
+        result = sales.capture_sales_batch(settings, {'capture_id': 'test', 'groups': []},
+            {p: [p] for p in 'ABC'}, {p: {'erp_shop': 'SHOP', 'shop_id': 'shop'} for p in 'ABC'}, client=client)
+    assert submitted == list('ABC')
+    assert downloads == list('CABB')
+    assert {v['productId'] for v in result['variants']} == set('ABC')
+    assert not result['issues']
+    checkpoints = [json.loads(Path(name).read_text()) for name in result['export_tasks']]
+    assert [(v['task_id'], v['state']) for v in checkpoints] == [(p, 'downloaded') for p in 'ABC']
