@@ -157,7 +157,7 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
         if pending and daily_fees and not daily_fees['raw']['shops']:
             try:
                 daily_fees = refresh_daily_fees(
-                    settings, client=client, auth=auth, retry_shop_timeout_for=daily_fees['checked_on'],
+                    settings, client=client, auth=auth, retry_shop_read_for=daily_fees['checked_on'],
                 ) or daily_fees
             except SourceUnavailable as error:
                 event('erp.failed', exception=error, source='erp', stage='collect', error_code='source_unavailable')

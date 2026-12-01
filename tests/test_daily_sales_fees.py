@@ -225,10 +225,12 @@ def test_workflow_refreshes_daily_fees_before_erp_collection(tmp_path,monkeypatc
 @pytest.mark.parametrize(('shop_outcomes', 'department_available'), [
     (('timeout', 'ok'), True),
     (('timeout', 'timeout'), True),
+    (('truncated', 'ok'), True),
+    (('truncated', 'truncated'), True),
     (('timeout', 'ok'), False),
     (('forbidden',), True),
 ])
-def test_workflow_retries_only_store_read_timeout_before_department_pricing(
+def test_workflow_retries_incomplete_shop_reads_once_before_department_pricing(
     tmp_path, monkeypatch, shop_outcomes, department_available,
 ):
     from contextlib import nullcontext
@@ -248,6 +250,8 @@ def test_workflow_retries_only_store_read_timeout_before_department_pricing(
         outcome = next(outcomes)
         if outcome == 'timeout':
             raise httpx.ReadTimeout('read timed out', request=request)
+        if outcome == 'truncated':
+            raise httpx.RemoteProtocolError('incomplete response body', request=request)
         if outcome == 'forbidden':
             httpx.Response(403, request=request).raise_for_status()
 

@@ -117,8 +117,8 @@ def _collect(settings, directory, client, auth, *, skip_scopes=()):
             except (httpx.HTTPError, SourceUnavailable, ValueError, KeyError, TypeError, ArithmeticError) as error:
                 result['raw'][name] = []
                 issue = {'scope': name, 'code': 'daily_' + name + '_unavailable'}
-                if name == 'shops' and isinstance(error, httpx.ReadTimeout):
-                    issue['error_type'] = 'ReadTimeout'
+                if name == 'shops':
+                    issue['error_type'] = type(error).__name__
                 if auth.stopped_http_status is not None:
                     issue['http_status'] = auth.stopped_http_status
                 result['issues'].append(issue)
@@ -134,14 +134,14 @@ def _read_daily(checked):
     return {**json.loads(raw), **checked}
 
 
-def refresh_daily_fees(settings, *, client=None, auth=None, now=None, synthetic=False, retry_shop_timeout_for=None):
-    """同日缺项可补查，指定业务日时仅补查因读取超时失败的店铺属性。"""
+def refresh_daily_fees(settings, *, client=None, auth=None, now=None, synthetic=False, retry_shop_read_for=None):
+    """同日缺项可补查，指定业务日时仅补查读取超时或传输中断的店铺属性。"""
     if settings.vendor_api_url.rstrip('/') != ORIGIN:
         raise SourceUnavailable('销售费用来源地址尚未确认')
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None: raise ValueError('费用检查时间必须带时区')
     day = now.astimezone(BEIJING).date().isoformat()
-    if retry_shop_timeout_for is not None and day != retry_shop_timeout_for:
+    if retry_shop_read_for is not None and day != retry_shop_read_for:
         return None
     scope = sha256(_json([SCHEMA, 'eligible-daily-retry-v1', ORIGIN, SHOPS, PUBLIC,
                           settings.erp_capture_bloc, settings.adapter_mode, bool(synthetic)]).encode()).hexdigest()[:20]
@@ -157,9 +157,11 @@ def refresh_daily_fees(settings, *, client=None, auth=None, now=None, synthetic=
         if prior and prior['acquisition_complete']:
             connection.commit()
             return prior
-        if retry_shop_timeout_for is not None:
-            if not prior or not any(issue['scope'] == 'shops' and issue.get('error_type') == 'ReadTimeout'
-                                    for issue in prior['issues']):
+        if retry_shop_read_for is not None:
+            if not prior or not any(
+                issue['scope'] == 'shops' and issue.get('error_type') in ('ReadTimeout', 'RemoteProtocolError')
+                for issue in prior['issues']
+            ):
                 connection.commit()
                 return prior
             retained = {name: rows for name, rows in prior['raw'].items() if name != 'shops'}
