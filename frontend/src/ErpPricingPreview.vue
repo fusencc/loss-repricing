@@ -59,6 +59,7 @@ const sourceNames: Record<string, string> = {
   loss_pending: '亏损 · 待处理',
   blocked_allocatable: '禁止发货 · 可配货',
   blocked_pending: '禁止发货 · 待处理',
+  void: '作废订单',
 }
 const captureId = ref(props.openReport?.capture_id ?? '')
 const previewId = ref(props.openReport?.preview_id ?? '')

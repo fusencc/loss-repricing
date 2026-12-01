@@ -10,7 +10,8 @@ from app.db import transaction
 from app.models import Batch, Job
 from app.observability import event
 from app.services.erp_workflow import run_workflow
-from app.services.store import ERP_DEPARTMENT_RUN, department_batch_key
+from app.services import operation_alerts, void_schedule
+from app.services.store import ERP_DEPARTMENT_RUN, ERP_VOID_RUN, department_batch_key
 
 
 def run_daily_departments(service, job, day):
@@ -18,7 +19,8 @@ def run_daily_departments(service, job, day):
     from app.services.execution import PricingService
 
     config = service.config
-    round_id = job.id if job.kind == ERP_DEPARTMENT_RUN else None
+    round_kind = 'void' if job.kind == ERP_VOID_RUN else 'regular'
+    round_id = job.id if job.kind in (ERP_VOID_RUN, ERP_DEPARTMENT_RUN) else None
     batches = dict(job.payload.get('department_batches', {}))
     empty = set(job.payload.get('empty_departments', ()))
     remaining = [name for name in ERP_DEPARTMENTS if name not in batches and name not in empty]
@@ -49,11 +51,28 @@ def run_daily_departments(service, job, day):
             if current.owner == job.owner:
                 current.payload = {**current.payload, **changes}
 
+    def sample_warning(reason, reused_date):
+        try:
+            with transaction(service.factory) as session:
+                operation_alerts.enqueue_sample_alert(session, day, reason, reused_date, job.id)
+        except Exception as exc:
+            event('worker.notice_dispatch_failed', exception=exc, job_id=job.id)
+
     def collect_departments(ready):
+        capture_options = {}
+        if round_kind == 'void':
+            hour = job.payload['void_hour']
+            capture_options['void_window'] = void_schedule.void_window(day, hour)
+            capture_options['previous_orders'] = lambda: void_schedule.earlier_round_orders(
+                service.factory, config.runtime_dir, day, hour)
+        if job.dedupe_key in (f'daily:{day}', void_schedule.void_job_key(day, void_schedule.VOID_HOURS[0])):
+            capture_options['on_candidate_orders'] = lambda ids: void_schedule.record_round_orders(
+                config.runtime_dir, job, ids)
         result = run_workflow(config.model_copy(update={'live_submit_enabled': False}),
                               on_department=ready, departments_to_collect=collect,
-                              business_date=day,
-                              void_directory=Path(config.runtime_dir) / 'erp-void-exports' / str(job.id))
+                              business_date=day, round_kind=round_kind,
+                              void_directory=Path(config.runtime_dir) / 'erp-void-exports',
+                              on_sample_warning=sample_warning, **capture_options)
         if group_capture_id := result.get('group_capture_id'):
             checkpoint(group_capture_id=group_capture_id)
 

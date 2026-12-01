@@ -13,7 +13,7 @@ from .price_reference import SkuPriceReference
 
 
 Site = Literal["MY", "PH", "SG", "TH", "VN"]
-Source = Literal["loss_allocatable", "loss_pending", "blocked_allocatable", "blocked_pending"]
+Source = Literal["loss_allocatable", "loss_pending", "blocked_allocatable", "blocked_pending", "void"]
 PriceRounding = Literal["ROUND_HALF_UP", "ROUND_DOWN", "ROUND_UP"]
 DecisionStatus = Literal["不调价", "待处理", "待核验", "已核验"]
 FiniteDecimal = Annotated[Decimal, Field(allow_inf_nan=False)]
@@ -62,7 +62,7 @@ class VariantKey(VariantReference):
 
 
 class SourceLine(BaseModel):
-    """四份 ERP 候选导出之一。亏损额的符号、数量粒度和原始币种在归一化前保留。"""
+    """ERP 候选订单的来源明细。亏损额的符号、数量粒度和原始币种在归一化前保留。"""
 
     row_id: StrictStr = ""
     order_id: StrictStr

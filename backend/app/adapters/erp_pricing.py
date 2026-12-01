@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
 
-from app.adapters.erp_bulk_capture import ERP_DEPARTMENTS, SOURCES, STATUS_LABELS, finance_batch_scope
+from app.adapters.erp_bulk_capture import ERP_DEPARTMENTS, SOURCES, SOURCE_KINDS, STATUS_LABELS, VOID_SOURCE, finance_batch_scope
 from app.adapters.normalization import identity_text, sku_text, source_date, source_time
 from app.domain.engine import BEIJING, conflicting_main_sku_scopes
 from app.domain.types import OnlineProfitCheck, FeeModel, OnlineState, SiteContract, Snapshot, Source, SourceLine, VariantKey
@@ -20,13 +20,9 @@ CAPTURE_VERSION = "erp-web-bulk-four-20261109"
 EVIDENCE_VERSION = "erp-pricing-evidence-v2"
 
 
-def has_blocked_source(sources):
-    return any(source.startswith("blocked_") for source in sources)
-
-
 def candidate_margin_limit(sources):
     """ERP 订单修正一次毛利的严格上界，单位为人民币。"""
-    return 0 if has_blocked_source(sources) else -1
+    return Decimal(0) if any(s == VOID_SOURCE or s.startswith('blocked_') for s in sources) else Decimal(-1)
 
 
 def decimal_text(value):
@@ -104,6 +100,7 @@ class CaptureGroup(BaseModel):
     error: StrictStr | None
     total: StrictInt | None
     candidate_order_ids: list[Identifier]
+    deduped_blocked_order_ids: list[Identifier] = Field(default_factory=list)
     rows: list[FinanceRow]
     batches: list[ExportBatch]
     missing_order_ids: list[Identifier] = Field(default_factory=list)
@@ -112,11 +109,11 @@ class CaptureGroup(BaseModel):
     excluded_rows: list[dict] = Field(default_factory=list)
 
     def scope_bloc(self, department=None, salesperson=None):
-        kind, expected_status = SOURCES[self.source]
+        kind, expected_status = SOURCE_KINDS[self.source]
         if self.status != expected_status or self.filters.get("status") != expected_status:
             return None
-        # 只接受同一部门的四组范围。无部门的采集必须没有部门选择字段。
-        department_key = "department" if kind == "loss" else "departments"
+        # 无部门的采集不带部门选择字段。
+        department_key = "departments" if kind == "blocked" else "department"
         extra_scope = {department_key} if department is not None else set()
         if department is not None and (
             department not in ERP_DEPARTMENTS or self.filters.get(department_key) != department
@@ -127,12 +124,14 @@ class CaptureGroup(BaseModel):
         if salesperson is not None:
             if not salesperson.name or salesperson.name != salesperson.name.strip():
                 return None
-            key, value = ("username", salesperson.name) if kind == "loss" else ("shopUsernameid", salesperson.id)
+            key, value = ("shopUsernameid", salesperson.id) if kind == "blocked" else ("username", salesperson.name)
             if value is None or self.filters.get(key) != value:
                 return None
             extra_scope.add(key)
         filter_keys = set(self.filters) - extra_scope
-        if kind == "loss":
+        if kind == 'void':
+            bloc = self.filters.get('bloc')
+        elif kind == "loss":
             if (
                 filter_keys != {"platform", "bloc", "status", "financecheck"}
                 or str(self.filters.get("platform", "")).casefold() != "tiktok"
@@ -521,6 +520,10 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
     blocked_platforms = {str(group.filters.get("ptid")) for group in groups.values() if group.source.startswith("blocked_")}
     scope_matches = len(scope_blocs) == 1 and None not in scope_blocs and len(blocked_platforms) <= 1
 
+    deduped_sources = defaultdict(list)
+    for source, group in groups.items():
+        for order in group.deduped_blocked_order_ids:
+            deduped_sources[order].append(source)
     memberships = defaultdict(dict)
     order_finance = defaultdict(list)
     for source, group in groups.items():
@@ -613,8 +616,9 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
         source: group.finance_coverage(scope_by_source[source], capture.department, capture.salesperson)
         for source, group in groups.items()
     }
+    expected_sources = {VOID_SOURCE: SOURCE_KINDS[VOID_SOURCE]} if VOID_SOURCE in groups else SOURCES
     complete_sources = [
-        source for source in SOURCES
+        source for source in expected_sources
         if any(finance_coverage.get(source, (False, False)))
         and scope_matches and valid_observation_window and not capture.sample_only
     ]
@@ -717,6 +721,8 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
                     "currency": line.loss.currency, "basis": line.loss.basis,
                 },
             }
+            if order_id in deduped_sources:
+                references[row_id]['observed_sources'] = sources + deduped_sources[order_id]
             normalized.append((row_id, order_id, sources, line))
 
     lines = []
@@ -761,7 +767,7 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
             "finance_complete": finance_coverage.get(source, (False, False))[0],
             "preparation_complete": source in complete_sources,
         }
-        for source in SOURCES
+        for source in expected_sources
     ]
     global_issues = []
     if not scope_matches:
@@ -774,9 +780,10 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
             and group.stage == "complete" and not finance_coverage[source][0]
         ):
             global_issues.append(f"{source} 标记完成，但候选、财务行或子批证据未能对齐")
-    if len(complete_sources) != len(SOURCES):
-        unavailable_lists = [f"{'亏损订单' if kind == 'loss' else '禁止发货'} × {STATUS_LABELS[status]}"
-                             for source, (kind, status) in SOURCES.items()
+    if len(complete_sources) != len(expected_sources):
+        labels = {'void': '作废订单', 'loss': '亏损订单', 'blocked': '禁止发货'}
+        unavailable_lists = [f"{labels[kind]} × {STATUS_LABELS[status]}"
+                             for source, (kind, status) in expected_sources.items()
                              if source not in groups or not groups[source].list_complete]
         if unavailable_lists:
             global_issues.append(f"候选名单未取全：{'、'.join(unavailable_lists)}；不能将缺失来源视为零订单；已验证订单可独立算价")

@@ -57,8 +57,6 @@ class Settings(BaseSettings):
     ding_drive_space_id: str = ""
     ding_tk_drive_parent_id: str = ""
     ding_drive_operator_userid: str = ""
-    ding_cancellation_log_folder: str = ""  # 作废订单日志目录。
-    ding_cancellation_drive_parent_id: str = ""
 
     @model_validator(mode="after")
     def production_settings(self):

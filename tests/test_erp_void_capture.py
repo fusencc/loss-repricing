@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import date, datetime, time, timedelta
+from app.services.store import BEIJING
 
 from app.adapters import erp_void_capture as void
 from app.config import Settings
@@ -8,6 +9,7 @@ from test_erp_bulk_capture import xlsx
 def test_void_capture_submits_all_departments_before_poll_and_reuses_files(tmp_path):
     settings = Settings(_env_file=None, runtime_dir=tmp_path)
     day = date(2026, 11, 30)
+    window = (datetime.combine(day, time(11), BEIJING), datetime.combine(day, time(18), BEIJING))
     departments = ('Tiktok一部', 'Tiktok五部')
     requests = []
     tasks = {}
@@ -32,9 +34,9 @@ def test_void_capture_submits_all_departments_before_poll_and_reuses_files(tmp_p
 
     def download(name):
         return xlsx(['订单编号', '订单状态', '平台', '集团', '部门', '作废时间'],
-                    [[tasks[name], '作废', 'Tiktok', '集团二部', tasks[name], '2026-11-30 23:59:00']])
+                    [[tasks[name], '作废', 'Tiktok', '集团二部', tasks[name], '2026-11-30 17:59:59']])
 
-    hits, report = void.capture_void_departments(settings, day, departments, (post, download), tmp_path)
+    hits, report = void.capture_void_departments(settings, window, departments, (post, download), tmp_path)
     assert [path for path, _ in requests[:3]] == [void.ORDER_EXPORT, void.ORDER_EXPORT, void.TASKS]
     assert requests[0][1] == {'status': 8, 'bloc': '集团二部', 'platformId': settings.erp_capture_platform_id,
                               'department': departments[0], 'timeType': 'cancelTime',
@@ -44,8 +46,25 @@ def test_void_capture_submits_all_departments_before_poll_and_reuses_files(tmp_p
     assert [body['department'] for path, body in requests if path == void.ORDER_EXPORT] == [
         *departments, departments[0]]
     requests.clear()
-    assert void.capture_void_departments(settings, day, departments, (post, download), tmp_path)[0] == hits
+    assert void.capture_void_departments(settings, window, departments, (post, download), tmp_path)[0] == hits
     assert not requests
+
+
+def test_void_bad_rows_do_not_hide_good_orders_from_the_same_window(tmp_path):
+    settings = Settings(_env_file=None, runtime_dir=tmp_path)
+    day = date(2026, 11, 30)
+    window = (datetime.combine(day - timedelta(days=1), time(18), BEIJING), datetime.combine(day, time(11), BEIJING))
+    dept = 'Tiktok一部'
+    def post(path, body):
+        if path == void.ORDER_EXPORT:
+            return '下载任务【void-1】'
+        return [{'id': '1', 'source': 'orderList', 'fileName': 'void-1', 'status': 'success', 'downloadUrl': '/1'}]
+    rows = [[order, '作废', 'Tiktok', '集团二部', dept, stamp] for order, stamp in
+            [('OK', '2026-11-30 06:05:00'), ('WRONG-DAY', '2026-12-01'), (12345, '2026-11-30')]]
+    session = (post, lambda _: xlsx(list(void.FIELDS), rows))
+    ids, reports = void.capture_void_departments(settings, window, [dept], session, tmp_path)
+    assert ids == {'OK'} and reports[dept]['skipped_rows'] == 2
+    assert reports[dept]['order_ids'] == ['OK']
 
 
 def test_finance_submits_batches_before_polling_and_preserves_batch_order(tmp_path):
@@ -115,3 +134,31 @@ def test_four_sources_keep_blocked_orders_and_exclude_only_void_before_finance(t
     assert [group['excluded_candidate_order_ids'] for group in result['groups']] == [
         ['void'], ['pending-void'], ['void'], ['pending-void']]
     assert result['capture_complete']
+
+
+def test_adjacent_void_exports_split_cutoffs_and_resume_only_their_own_checkpoints(tmp_path):
+    settings = Settings(_env_file=None, runtime_dir=tmp_path)
+    dept = 'Tiktok一部'
+    orders = [
+        ('before', '2026-11-30 17:59:59'), ('overnight', '2026-11-30 18:00:00'),
+        ('morning', '2026-12-01 10:59:59.999'), ('midday', '2026-12-01 11:00:00'),
+        ('afternoon', datetime(2026, 12, 1, 17, 59, 59)), ('evening', '2026-12-01 18:00:00'),
+        ('next-day', '2026-12-02 00:00:00'), ('invalid', 'invalid'),
+    ]
+    workbook = xlsx(list(void.FIELDS), [[order, '作废', 'Tiktok', '集团二部', dept, stamp] for order, stamp in orders])
+    requests = []
+
+    def post(path, body):
+        if path == void.ORDER_EXPORT:
+            requests.append((body['startTime'], body['endTime']))
+            return '下载任务【void】'
+        return [{'id': '1', 'source': 'orderList', 'fileName': 'void', 'status': 'success', 'downloadUrl': '/1'}]
+
+    cutoffs = [datetime.fromisoformat(v).replace(tzinfo=BEIJING) for v in
+               ('2026-11-30T18:00', '2026-12-01T11:00', '2026-12-01T18:00', '2026-12-02T11:00')]
+    expected = [{'overnight', 'morning'}, {'midday', 'afternoon'}, {'evening', 'next-day'}]
+    for window, wanted in zip(zip(cutoffs, cutoffs[1:]), expected):
+        collect = lambda: void.capture_void_departments(settings, window, [dept], (post, lambda _: workbook), tmp_path)
+        assert collect()[0] == wanted
+        assert collect()[0] == wanted
+    assert requests == [('2026-11-30', '2026-12-01'), ('2026-12-01', '2026-12-01'), ('2026-12-01', '2026-12-02')]

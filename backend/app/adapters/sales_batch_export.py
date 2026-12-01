@@ -1,5 +1,7 @@
 """销售在线子 SKU 批量导出，供 ERP 部门候选取商品身份及算价字段。"""
 from collections import defaultdict
+from contextlib import closing
+import sqlite3
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -25,6 +27,7 @@ from app.services.erp_capture_store import write_verified
 
 EXPORT = '/Api/api-tiktok-sales/online/export'
 TASKS = '/Api/api-tiktok-sales/exportTask/findByPage'
+_DEPARTMENT_RECHECK = object()
 BATCH_SIZE = 350
 MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024
 FIELDS = (
@@ -90,9 +93,10 @@ def _parse_export(content, ids, bloc):
     return rows
 
 
-def _export_steps(client, auth, ids, bloc, *, checkpoint=None):
+def _export_steps(client, auth, ids, bloc, *, checkpoint=None, defer_timeout=False):
     """绑定前串行查询；绑定后 yield 让其他批次继续，本任务下次从原 ID 续取。"""
-    task_id, previous = None, set()
+    task_id, original_id = None, None
+    previous = set()
     state = {'state': 'not_submitted', 'task_id': None, 'previous_task_ids': [],
              'product_ids': list(ids), 'bloc': bloc, 'read_failures': []}
 
@@ -146,34 +150,73 @@ def _export_steps(client, auth, ids, bloc, *, checkpoint=None):
         # 11/25 真实任务页已验证支持100条；扩大观察窗口，减少并发导出挤出本任务。
         return read(lambda: post(TASKS, {'page': page, 'limit': 100})['data'], 'task_query', deadline=deadline)
 
+    def submit():
+        nonlocal task_id
+        task_id = None
+        save(state='submitting', stage='submit')
+        try:
+            submitted = post(EXPORT, {'blocNames': [bloc], 'productIdStr': ' '.join(ids),
+                                      'exportType': 2, 'exportField': list(FIELDS)})
+        except (SourceUnavailable, httpx.HTTPError, ValueError, TypeError, KeyError) as error:
+            # 创建请求的结果不明确时不自动重发；保留提交前任务集合供后续核对。
+            save(state='submission_unconfirmed', stage='submit',
+                 reason=type(error).__name__, business_code=getattr(error, 'business_code', None),
+                 http_status=error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None)
+            raise
+        task_id = submitted.get('id') or submitted.get('taskId') if isinstance(submitted, dict) else None
+        save(state='accepted', stage='task_query')
+        return monotonic() + 180
+
     existing = yield from tasks()
     previous = {str(row['id']) for row in existing}
-    save(state='submitting', stage='submit')
-    try:
-        submitted = post(EXPORT, {'blocNames': [bloc], 'productIdStr': ' '.join(ids),
-                                  'exportType': 2, 'exportField': list(FIELDS)})
-    except (SourceUnavailable, httpx.HTTPError, ValueError, TypeError, KeyError) as error:
-        # 创建请求的结果不明确时不自动重发；保留提交前任务集合供后续核对。
-        save(state='submission_unconfirmed', stage='submit',
-             reason=type(error).__name__, business_code=getattr(error, 'business_code', None),
-             http_status=error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None)
-        raise
-    task_id = submitted.get('id') or submitted.get('taskId') if isinstance(submitted, dict) else None
-    save(state='accepted', stage='task_query')
-    deadline = monotonic() + 180
-    while True:
+    deadline = submit()
+
+    def find_task(deadline, *, final_check=False):
         page = 1
         while True:
             records = yield from tasks(deadline=deadline, page=page)
-            candidates = [row for row in records if row.get('taskType') == 1 and
+            exports = [row for row in records if row.get('taskType') == 1]
+            candidates = [row for row in exports if
                           (str(row['id']) == str(task_id) if task_id else str(row['id']) not in previous)]
-            if candidates or not task_id or len(records) < 100 or monotonic() >= deadline:
-                break
+            if len(candidates) > 1:
+                raise ValueError('sales_export_task_ambiguous')
+            if original_id is not None and (candidates or task_id):
+                state['replacement_task_id'] = str(candidates[0]['id'] if candidates else task_id)
+                for row in exports:
+                    if str(row['id']) == str(original_id) and row.get('status') == 3:
+                        return row
+            if candidates:
+                return candidates[0]
+            if not task_id or len(records) < 100:
+                return None
+            if monotonic() >= deadline:
+                if final_check:
+                    raise ValueError('sales_export_task_query_incomplete')
+                return None
             page += 1
-        if len(candidates) > 1:
-            raise ValueError('sales_export_task_ambiguous')
-        if candidates:
-            task = candidates[0]
+
+    final_check = False
+    while True:
+        try:
+            task = yield from find_task(deadline, final_check=final_check)
+        except httpx.TimeoutException:
+            if not (defer_timeout and task_id and not final_check and monotonic() >= deadline):
+                raise
+            task = None
+        if final_check and (not task or task.get('status') != 3):
+            # 补查可能翻过多页，创建前重新取最新一页，避免把其他批次当作新任务。
+            latest = yield from tasks()
+            task = next((row for row in latest if str(row['id']) == str(task_id)
+                         and row.get('taskType') == 1 and row.get('status') == 3), None)
+            if task is None:
+                original_id = task_id
+                state['original_task_id'] = str(original_id)
+                previous = {str(row['id']) for row in latest} | {str(original_id)}
+                deadline = submit()
+                final_check = False
+                defer_timeout = False
+                continue
+        if task:
             task_id = task['id']
             save(state='bound', stage='task_query')
             if task.get('status') == 4:
@@ -199,6 +242,12 @@ def _export_steps(client, auth, ids, bloc, *, checkpoint=None):
                 save(state='downloaded', stage='complete', rows=len(rows), bytes=len(content))
                 return content, task_id, rows
         if monotonic() >= deadline:
+            if defer_timeout and task_id and not final_check:
+                save(state='pending', stage='department_recheck')
+                yield _DEPARTMENT_RECHECK
+                final_check = True
+                deadline = monotonic() + 90
+                continue
             break
         if task_id:
             yield
@@ -274,7 +323,14 @@ def capture_sales_batch(settings, capture, candidates, shop_scopes, *, client=No
 
     def collect(offset, batch, task_file, steps):
         try:
-            next(steps)
+            # 两轮可能同时从同一账号导出。接口未返回任务 ID 时，必须先认领自己的新任务，
+            # 再允许下一次提交；已绑定的任务在 yield 后不占用这个位置。
+            with closing(sqlite3.connect(directory.parent / 'task-binding.sqlite3', timeout=86400)) as binding:
+                binding.execute('BEGIN IMMEDIATE')
+                step = next(steps)
+            if step is _DEPARTMENT_RECHECK:
+                deferred.append((offset, batch, task_file, steps))
+                return True
             return False
         except StopIteration as finished:
             content, task_id, rows = finished.value
@@ -310,6 +366,7 @@ def capture_sales_batch(settings, capture, candidates, shop_scopes, *, client=No
         return True
 
     pending = []
+    deferred = []
     try:
         persist()
         for offset in range(0, len(ids), BATCH_SIZE):
@@ -320,16 +377,19 @@ def capture_sales_batch(settings, capture, candidates, shop_scopes, *, client=No
             export_tasks.append(str(task_file))
             def checkpoint(state, path=task_file):
                 write_verified(path, state)
-            steps = _export_steps(client, auth, batch, settings.erp_capture_bloc, checkpoint=checkpoint)
+            steps = _export_steps(client, auth, batch, settings.erp_capture_bloc, checkpoint=checkpoint,
+                                  defer_timeout=True)
             job = (offset, batch, task_file, steps)
             if not collect(*job):
                 pending.append(job)
             if auth.stopped_http_status is not None:
                 break
-        while pending:
-            pending = [job for job in pending if not collect(*job)]
-            if pending:
-                sleep(5)
+        # 第二轮只接回首轮超时的任务；重建的任务不会再次进入 deferred。
+        for queue in (pending, deferred):
+            while queue:
+                queue = [job for job in queue if not collect(*job)]
+                if queue:
+                    sleep(5)
         if variants and auth.stopped_http_status is None:
             try:
                 response = retry_sales_read(lambda: client.get(

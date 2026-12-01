@@ -11,7 +11,7 @@ from app.config import Settings
 from app.db import Base, create_database
 from app.models import Job, Notice
 from app.services.notifications import dispatch_notices
-from app.services.operation_alerts import enqueue_operation_alert, watch_operations
+from app.services.operation_alerts import enqueue_operation_alert, enqueue_sample_alert, operation_card, watch_operations
 from app.services.store import claim_job, enqueue, update_settings
 from app.worker import Worker
 
@@ -121,6 +121,22 @@ def test_operation_waits_until_eight_and_never_falls_back_to_sales(runtime, monk
     dispatch_notices(factory, config)
     send.assert_called_once()
     assert send.call_args.args[0] == 'only-admin' and '钉盘' in send.call_args.args[2]
+
+
+def test_daily_sample_alert_dedupes_across_jobs_and_describes_fallback(runtime):
+    factory, _, send = runtime
+    with factory.begin() as session:
+        enqueue_sample_alert(session, '2026-11-25', 'empty', None, 'void-job')
+        enqueue_sample_alert(session, '2026-11-25', 'empty', None, 'regular-job')
+        enqueue_sample_alert(session, '2026-11-26', 'failed', '2026-11-24', 'regular-job')
+    with factory() as session:
+        notices = sorted(session.scalars(select(Notice)), key=lambda n: n.summary['day'])
+        assert len(notices) == 2
+        assert all(n.recipient_id == 'admin' and n.delivery_state == 'pending' for n in notices)
+        empty, failed = (operation_card(n.summary) for n in notices)
+        assert 'ERP 返回空名单' in empty and '按空名单继续' in empty and 'void-job' in empty
+        assert '分页读取失败' in failed and '沿用 2026-11-24' in failed and 'regular-job' in failed
+    send.assert_not_called()
 
 
 def test_notification_service_checks_operations_without_price_worker(runtime, monkeypatch):

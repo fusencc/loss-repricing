@@ -7,7 +7,7 @@ from pathlib import Path
 from time import perf_counter
 
 from app.adapters.base import SourceUnavailable
-from app.adapters.erp_bulk_capture import BUSINESS_FIELDS, LOSS_FIELDS, STATUS_LABELS, _workbook, finance_batch_scope
+from app.adapters.erp_bulk_capture import BUSINESS_FIELDS, LOSS_FIELDS, STATUS_LABELS, _scope, _workbook, finance_batch_scope
 from app.services.erp_capture_store import load_capture, write_verified
 from app.services.erp_clean_capture import save_clean_capture
 from app.services.erp_pricing import preview_pricing
@@ -64,7 +64,8 @@ def check_originals(capture):
             failures.append({"source": source, "file": name, "reason": "missing_original"})
 
         if loss_name in projected:
-            rows = projected[loss_name]
+            excluded = set(group.get('excluded_candidate_order_ids', ())) | set(group.get('deduped_blocked_order_ids', ()))
+            rows = [row for row in projected[loss_name] if row['订单编号'] not in excluded]
             ids = list(dict.fromkeys(row["订单编号"] for row in rows))
             if rows != group["loss_rows"] or ids != group["candidate_order_ids"]:
                 failures.append({"source": source, "reason": "loss_pool_projection_mismatch"})
@@ -84,13 +85,18 @@ def check_originals(capture):
             ):
                 ids = set(order_ids)
                 if len(ids) == len(order_ids) and ids <= candidates and not ids & requested:
+                    fields = group['filters']
+                    rows = [r for r in projected[name] if r['订单编号'] in ids] if batch.get('excluded_rows') else projected[name]
+                    _scope(rows, fields.get('bloc', fields.get('blocs')), department=capture.get('department'),
+                           salesperson=(capture.get('salesperson') or {}).get('name'), order_owners=group.get('order_owners'))
+                    projected[name] = rows
                     scope = finance_batch_scope(order_ids, [row["订单编号"] for row in projected[name]])
                     requested.update(ids)
             if scope is None or scope["unexpected"] or scope != batch.get("scope_check"):
                 finance_matches = False
                 failures.append({"source": source, "batch": batch["number"], "reason": "finance_batch_scope_mismatch"})
                 continue
-            status = "partial" if scope["missing"] or scope["duplicate_rows"] else "complete"
+            status = 'partial' if scope['missing'] or scope['duplicate_rows'] or batch.get('excluded_rows') else 'complete'
             if batch["status"] != status:
                 finance_matches = False
                 failures.append({"source": source, "batch": batch["number"], "reason": "finance_batch_status_mismatch"})

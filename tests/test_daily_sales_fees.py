@@ -268,7 +268,7 @@ def test_workflow_retries_only_store_read_timeout_before_department_pricing(
     monkeypatch.setattr(erp_workflow, '_capture_round_fx', lambda *_: None)
     monkeypatch.setattr(erp_workflow, '_session', lambda *_: nullcontext())
     monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', lambda *a, **k: {'groups': [], 'capture_complete': True})
-    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: ([], []))
+    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext(([], [])))
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda runtime, capture: {'capture_id': 'capture', **capture})
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, departments: (
         {department: {'department': department, 'capture_complete': True, 'cleaning_status': 'saved'}

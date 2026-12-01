@@ -53,12 +53,13 @@ def collect(tmp_path, partial, *, logistics=None):
             requests.append((source, current_ids))
             if partial and (current_ids == ['failed-order'] or source == 'blocked' and 'a-only' in current_ids):
                 raise bulk.SourceUnavailable('模拟财务导出失败')
-            return '下载任务【合成任务】'
+            return f'下载任务【合成任务{len(requests)}】'
         assert path == bulk.TASKS
-        return [dict(fileName='合成任务', source='orderList', id=str(len(requests)), status='success', downloadUrl='/mock.xlsx')]
+        return [dict(fileName=f'合成任务{n}', source='orderList', id=str(n), status='success', downloadUrl=f'/mock/{n}')
+                for n in range(1, len(requests) + 1)]
 
     def download(path):
-        assert path == '/mock.xlsx'
+        source, current_ids = requests[int(path.removeprefix('/mock/')) - 1]
         return sheet([(order, {'b-first': B, 'conflict': B if source == 'loss' else A, 'unknown': '未参与部门'}.get(order, A.upper()))
                       for order in current_ids if order != 'missing'],
                      logistics=(logistics or {}).get(source))

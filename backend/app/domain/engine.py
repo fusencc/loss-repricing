@@ -194,8 +194,8 @@ def _evaluate(snapshot: Snapshot, now: datetime, batch_problem) -> list[Decision
 
 
 def snapshot_problem(snapshot: Snapshot, now: datetime, required_business_date: date | None = None) -> tuple[str, str] | None:
-    # 至少一类有效来源即可计算已去重订单，缺失来源不视为零订单。
-    if not REQUIRED_SOURCES.intersection(snapshot.complete_sources):
+    # 作废轮有独立的候选来源。
+    if not (REQUIRED_SOURCES | {'void'}).intersection(snapshot.complete_sources):
         return "incomplete_sources", "ERP 尚无已知有效候选来源"
     return _snapshot_date_fx_problem(snapshot, now, required_business_date)
 

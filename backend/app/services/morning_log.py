@@ -12,15 +12,16 @@ from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from sqlalchemy import select
 
-from app.models import Batch, Execution, Item, Ownership, UserAccount
+from app.models import Batch, Execution, Item, Job, Ownership, UserAccount
 from app.services.decimal_display import format_decimal
 from app.services.erp_capture_store import write_json
 from app.services.store import stamp, BEIJING
+from app.services.void_schedule import VOID_HOURS, void_job_key
 
 logger = logging.getLogger(__name__)
 
 DETAIL_HEADERS = ('处理时间', '销售员', 'SKU', '商品ID', '产品ID', '店铺ID', '站点', '仓配',
-                  '状态', '原实际营销价', '目标实际营销价', '上传价', '币种', '处理说明')
+                  '状态', '原实际营销价', '目标实际营销价', '上传价', '币种', '轮次', '处理说明')
 
 
 def _sheet(workbook, title, headers, rows):
@@ -36,40 +37,46 @@ def _sheet(workbook, title, headers, rows):
         sheet.append(cells)
 
 
-def _records(factory, day, *, batch_ids=None):
+def _records(factory, day):
     from app.services.records import (combine_pricing_process, public_record, record_department,
-                                      record_seller, KEY_FIELDS)
+                                      record_seller)
     with factory() as session:
         ownerships = {row.scope_key: row for row in session.scalars(select(Ownership))}
         names = dict(session.execute(select(UserAccount.id, UserAccount.display_name)).all())
         # 部门快照可达数 MB；每批只读一次，不能随每条商品重复传输、解码。
         query = select(Batch).where(Batch.mode == 'live', Batch.business_date == day.isoformat())
-        if batch_ids is not None:
-            query = query.where(Batch.id.in_(batch_ids))
+        rounds = {}
+        daily_keys = {void_job_key(day, hour): f'{hour:02d}:00 作废' for hour in VOID_HOURS}
+        daily_keys[f'daily:{day}'] = '常规早班'
+        jobs = session.scalars(select(Job).where(Job.dedupe_key.in_(daily_keys))).all()
+        for job in jobs:
+            ids = set(job.payload.get('department_batches', {}).values())
+            if job.batch_id:
+                ids.add(job.batch_id)
+            rounds.update(dict.fromkeys(ids, daily_keys[job.dedupe_key]))
+        if jobs:
+            query = query.where(Batch.id.in_(rounds))
         batches = {batch.id: batch for batch in session.scalars(query)}
         rows = session.execute(select(Item, Execution)
             .outerjoin(Execution, Execution.item_id == Item.id)
             .where(Item.batch_id.in_(batches))
             .order_by(Item.updated_at.desc(), Item.id.desc()).execution_options(yield_per=100))
-        projected, sources = [], {}
+        projected = {}
         for item, execution in rows:
             batch = batches[item.batch_id]
             record = public_record(item, batch, execution, record_department(item, batch),
                                    record_seller(item, batch, ownerships, names))
             if record['synthetic']:
                 continue
-            projected.append(record)
-            # 成功订单取本次执行的来源，不借后来的重算结果补行。
-            request = execution.request if execution else None
-            if request and all((request.get('key') or {}).get(k) == item.key.get(k) for k in KEY_FIELDS):
-                sources[item.id] = request.get('trace') or {}
-        return combine_pricing_process(projected), sources
+            record['round'] = rounds.get(item.batch_id, '')
+            projected.setdefault(record['round'], []).append(record)
+        return [row for group in projected.values() for row in combine_pricing_process(group)]
 
 
-def _save_book(config, day, directory, sheets, *, period='早上', suffix=''):
-    path = config.runtime_dir / directory / day.isoformat()
+def _save_book(config, day, sheets):
+    path = config.runtime_dir / 'morning-logs' / day.isoformat()
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    filename = path / f'{day.month}.{day.day}{period}运行日志{suffix}.xlsx'
+    filename = path / f'{day.month}.{day.day}早上运行日志.xlsx'
     intent = filename.with_suffix('.publish-intent.json')
     if intent.exists():
         pending = json.loads(intent.read_text(encoding='utf-8'))
@@ -105,7 +112,7 @@ def _save_book(config, day, directory, sheets, *, period='早上', suffix=''):
 
 
 def save_morning_log(config, day, *, factory):
-    records, _ = _records(factory, day)
+    records = _records(factory, day)
     details = []
     for record in records:
         key, decision = record['key'], record.get('decision') or {}
@@ -114,71 +121,8 @@ def save_morning_log(config, day, *, factory):
                         key['shop_id'], key['site'], key['warehouse'], record['status'],
                         format_decimal(decision.get('current_actual')), format_decimal(decision.get('target_actual')),
                         format_decimal(decision.get('upload_price')),
-                        (decision.get('trace') or {}).get('station_currency'), record['reason']))
-    return _save_book(config, day, 'morning-logs', [('明细', DETAIL_HEADERS, details)])
-
-
-def _order_owners(config, capture_id):
-    from app.services.erp_capture_store import load_capture
-    capture = load_capture(config.runtime_dir, capture_id)
-    catalog = {}
-    for group in capture['groups']:
-        for row in group.get('rows', []):
-            fields = row.get('fields') or {}
-            order, shop, seller = (fields.get(column) for column in ('订单编号', '店铺', '销售员'))
-            if all(isinstance(value, str) and value.strip() for value in (order, shop, seller)):
-                catalog.setdefault(order, set()).add((shop, seller))
-    return catalog
-
-
-def save_success_log(config, day, *, factory, batch_ids=None):
-    from app.services.records import KEY_FIELDS, display_text
-    records, sources = _records(factory, day, batch_ids=batch_ids)
-    catalogs, orders, times = {}, set(), []
-    for record in records:
-        execution = record.get('execution') or {}
-        if record['status'] != '已提价' and not (record['status'] == '已核验' and execution.get('state') == 'verified'):
-            continue
-        # 罗迪交接文件的 itemID 指父级产品ID，子商品ID只用于保留原订单粒度。
-        product_id = display_text(record['key']['product_id'])
-        if not product_id:
-            logger.warning('本条提价记录缺少产品ID，未导出：%s', record['id'])
-            continue
-        trace = sources.get(record['id']) or {}
-        capture_id = (trace.get('source_versions') or {}).get('erp_capture_id')
-        if not capture_id or not trace.get('source_rows'):
-            logger.warning('本条提价记录缺少原执行订单来源，未导出：%s', record['id'])
-            continue
-        if capture_id not in catalogs:
-            catalogs[capture_id] = _order_owners(config, capture_id)
-        for row in trace['source_rows']:
-            if row.get('row_id') in (trace.get('excluded_source_rows') or {}):
-                continue
-            if row.get('key') and any(row['key'].get(k) != record['key'].get(k) for k in KEY_FIELDS):
-                logger.warning('本条订单商品键不一致，未导出：%s', record['id'])
-                continue
-            order_id = row.get('order_id')
-            matches = catalogs[capture_id].get(order_id, ())
-            if len(matches) != 1:
-                logger.warning('本条订单归属缺失或不唯一，未导出：%s', record['id'])
-                continue
-            shop, seller = next(iter(matches))
-            if seller != record['seller']['name'] or (record['shop_name'] and shop != record['shop_name']):
-                logger.warning('本条订单店铺或销售员不符，未导出：%s', record['id'])
-                continue
-            # 同一订单商品的重复来源只算一次，不合并不同订单里的同一商品。
-            orders.add((order_id, shop, seller, record['key']['item_id'], product_id))
-        times.append(record['updated_at'])
-    when = (datetime.fromisoformat(max(times)).astimezone(BEIJING).strftime('%Y-%m-%d %H:%M:%S')
-            if times else None)
-    rows = [(product_id, shop, seller, '提价成功')
-            for _, shop, seller, _, product_id in sorted(orders)]
-    return _save_book(config, day, 'success-logs', [
-        ('成功清单', ('itemID', '店铺', '销售', '状态'), rows),
-        ('失败清单', ('itemID', '店铺', '销售', '失败原因'), []),
-        ('汇总', ('运行时间', '总条数', '成功/处理中', '明确失败', '已剔除'),
-         [(when, len(orders), len(orders), 0, 0)]),
-    ], period='晚上' if batch_ids is not None else '早上', suffix='-调价')
+                        (decision.get('trace') or {}).get('station_currency'), record['round'], record['reason']))
+    return _save_book(config, day, [('明细', DETAIL_HEADERS, details)])
 
 
 def _dws(args, directory):
@@ -226,16 +170,13 @@ try {
     return response['data']
 
 
-def publish_morning_log(config, filename, *, success=False):
-    if config.ding_tk_morning_log_folder == config.ding_cancellation_log_folder and config.ding_tk_morning_log_folder:
-        raise ValueError('完整提价明细与成功订单清单必须使用各自的钉盘目录')
-    folder = config.ding_cancellation_log_folder if success else config.ding_tk_morning_log_folder
-    parent = config.ding_cancellation_drive_parent_id if success else config.ding_tk_drive_parent_id
+def publish_morning_log(config, filename):
+    folder = config.ding_tk_morning_log_folder
     if not folder:
         return
     if config.ding_drive_space_id:
         from app.adapters.dingtalk_drive import publish_drive_workbook
-        return publish_drive_workbook(config, filename, folder, parent)
+        return publish_drive_workbook(config, filename, folder, config.ding_tk_drive_parent_id)
     return publish_workbook(folder, filename)
 
 
@@ -286,22 +227,17 @@ def main(argv=None):
     from app.config import get_settings
     from app.db import create_database
 
-    parser = argparse.ArgumentParser(description='生成并发布两处提价日志：完整明细和成功订单清单')
+    parser = argparse.ArgumentParser(description='生成并发布早班提价明细日志')
     parser.add_argument('day', type=date.fromisoformat)
     args = parser.parse_args(argv)
     config = get_settings()
     engine, factory = create_database(config.database_url)
-    failures = []
     try:
-        for success, save in ((False, save_morning_log), (True, save_success_log)):
-            try:
-                publish_morning_log(config, save(config, args.day, factory=factory), success=success)
-            except Exception as exc:
-                failures.append(f"{'成功清单' if success else '完整明细'}写入失败（{type(exc).__name__}）")
+        publish_morning_log(config, save_morning_log(config, args.day, factory=factory))
+    except Exception as exc:
+        parser.exit(1, f'完整明细写入失败（{type(exc).__name__}）\n')
     finally:
         engine.dispose()
-    if failures:
-        parser.exit(1, '；'.join(failures) + '\n')
 
 
 if __name__ == '__main__':

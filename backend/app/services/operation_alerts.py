@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.models import Job, Setting
 from app.models.notifications import Notice
-from app.services.store import BEIJING, stamp
+from app.services.store import BEIJING, stamp, utcnow
 
 
 TITLE = '亏损提价运行告警'
@@ -19,11 +19,12 @@ MESSAGES = {
     'source_waiting': '任务未能取得所需数据，已进入后台重试。',
     'job_failed': '后台任务失败；已有价格提交仍按原流程独立核验。',
     'archive_failed': '至少一处钉盘运行日志写入未完成，将按原流程补写。',
+    'sample_list': 'TK 样品订单名单未取得当日的非空结果。',
     'worker_error': '后台轮询发生异常，请检查取数任务、价格核验和后台进程日志。',
 }
 
 
-def enqueue_operation_alert(session, code, reference, at, *, job_id=None, error_id=None):
+def enqueue_operation_alert(session, code, reference, at, *, job_id=None, error_id=None, details=None):
     key = f'operation:{code}:{reference}'
     if session.scalar(select(Notice.id).where(Notice.dedupe_key == key)):
         return
@@ -31,11 +32,17 @@ def enqueue_operation_alert(session, code, reference, at, *, job_id=None, error_
         with session.begin_nested():
             session.add(Notice(id=str(uuid4()), dedupe_key=key, recipient_id='admin',
                                summary={'kind':'operation', 'title':TITLE, 'code':code,
-                                        'job_id':job_id, 'error_id':error_id, 'occurred_at':stamp(at)},
+                                        'job_id':job_id, 'error_id':error_id, 'occurred_at':stamp(at), **(details or {})},
                                item_ids=[], delivery_state='pending', created_at=stamp(at), updated_at=stamp(at)))
     except IntegrityError:
         if not session.scalar(select(Notice.id).where(Notice.dedupe_key == key).with_for_update()):
             raise
+
+
+def enqueue_sample_alert(session, day, reason, reused_date, job_id):
+    enqueue_operation_alert(session, 'sample_list', str(day), utcnow(), job_id=job_id,
+                            details={'day': str(day), 'reason': reason,
+                                     'reused_date': str(reused_date) if reused_date else None})
 
 
 def watch_operations(factory, now):
@@ -61,6 +68,11 @@ def watch_operations(factory, now):
 def operation_card(summary):
     at = datetime.fromisoformat(summary['occurred_at']).astimezone(BEIJING)
     lines = [f'**{TITLE}**', f'发现时间（北京时间）：{at:%Y-%m-%d %H:%M:%S}', MESSAGES[summary['code']]]
+    if summary['code'] == 'sample_list':
+        reason = 'ERP 返回空名单' if summary['reason'] == 'empty' else 'ERP 名单分页读取失败'
+        reused = summary['reused_date']
+        action = f'已沿用 {reused} 的样品名单。' if reused else '没有可沿用的历史名单，按空名单继续。'
+        lines.append(f"业务日期：{summary['day']}；{reason}。{action}")
     if summary.get('job_id'):
         lines.append(f"任务编号：`{summary['job_id']}`")
     if summary.get('error_id'):

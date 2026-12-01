@@ -32,7 +32,7 @@ def test_job_completes_and_schedule_creates_only_one_daily_job(tmp_path):
     engine, factory, service = setup(tmp_path)
     update_settings(factory, {"schedule_enabled": True})
     worker = Worker(factory, service)
-    now = datetime(2026, 11, 4, 21, 0, tzinfo=timezone.utc).timestamp()
+    now = datetime(2026, 11, 4, 22, 0, tzinfo=timezone.utc).timestamp()
     worker.tick(now)
     worker.tick(now + 5)
     assert service.calls == 1
@@ -42,11 +42,11 @@ def test_job_completes_and_schedule_creates_only_one_daily_job(tmp_path):
     engine.dispose()
 
 
-def test_schedule_starts_at_beijing_five(tmp_path):
+def test_schedule_starts_at_beijing_five_thirty(tmp_path):
     engine, factory, service = setup(tmp_path)
     update_settings(factory, {"schedule_enabled": True})
     worker = Worker(factory, service)
-    before = datetime(2026, 11, 4, 20, 59, 59, tzinfo=timezone.utc).timestamp()
+    before = datetime(2026, 11, 4, 21, 29, 59, tzinfo=timezone.utc).timestamp()
     worker.tick(before)
     assert service.calls == 0
     with factory() as session:
@@ -61,11 +61,11 @@ def test_schedule_starts_at_beijing_five(tmp_path):
     engine.dispose()
 
 
-def test_schedule_disabled_at_beijing_five(tmp_path):
+def test_schedule_disabled_at_beijing_five_thirty(tmp_path):
     engine, factory, service = setup(tmp_path)
     update_settings(factory, {"schedule_enabled": False})
     worker = Worker(factory, service)
-    worker.tick(datetime(2026, 11, 4, 21, 0, tzinfo=timezone.utc).timestamp())
+    worker.tick(datetime(2026, 11, 4, 21, 30, tzinfo=timezone.utc).timestamp())
     assert service.calls == 0
     with factory() as session:
         assert session.query(Job).count() == 0
@@ -176,7 +176,7 @@ def test_interrupted_daily_job_is_not_marked_done(tmp_path, monkeypatch):
     engine, factory, service = setup(tmp_path)
     service.config = Settings(_env_file=None, runtime_dir=tmp_path, ding_tk_morning_log_folder='own')
     update_settings(factory, {'schedule_enabled': True})
-    now = datetime(2026, 11, 4, 21, 0, tzinfo=timezone.utc).timestamp()
+    now = datetime(2026, 11, 4, 22, 0, tzinfo=timezone.utc).timestamp()
     monkeypatch.setattr(service, 'run_batch', lambda _: (_ for _ in ()).throw(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
         Worker(factory, service).tick(now)
@@ -205,10 +205,10 @@ def test_former_roster_day_uses_regular_schedule_and_batch(tmp_path, monkeypatch
                               ding_tk_morning_log_folder='test')
     update_settings(factory, {'schedule_enabled': True})
     written_days = []
-    def write_log(worker, config, day, *, batch_ids=None):
+    def write_log(worker, config, day):
         assert service.calls == 1
         written_days.append(day.isoformat())
-    monkeypatch.setattr(Worker, '_publish_logs', write_log)
+    monkeypatch.setattr(Worker, '_publish_log', write_log)
     worker = Worker(factory, service)
     worker.tick(datetime(2026, 11, 25, 20, tzinfo=timezone.utc).timestamp())
     assert service.calls == 0
@@ -244,9 +244,9 @@ def test_daily_live_job_runs_department_capture_instead_of_http_contract(tmp_pat
         calls.append((pricing, job.id, day.isoformat()))
         return 'department-batch'
     monkeypatch.setattr('app.worker.run_daily_departments', departments, raising=False)
-    monkeypatch.setattr(Worker, '_publish_logs', lambda *args, **kwargs: None)
+    monkeypatch.setattr(Worker, '_publish_log', lambda *args, **kwargs: None)
     update_settings(factory, {'schedule_enabled': True})
-    Worker(factory, service).tick(datetime(2026, 11, 26, 21, 0, tzinfo=timezone.utc).timestamp())
+    Worker(factory, service).tick(datetime(2026, 11, 26, 22, 0, tzinfo=timezone.utc).timestamp())
     with factory() as session:
         job = session.query(Job).one()
         assert calls == [(service, job.id, '2026-11-27')]
@@ -283,7 +283,7 @@ def test_daily_capture_keeps_completed_department_when_another_needs_retry(tmp_p
     monkeypatch.setattr('app.services.erp_department_pricing.load_department_batch',
                         lambda folder, day, scope: scope['department'])
     update_settings(factory, {'schedule_enabled': True})
-    Worker(factory, service).tick(datetime(2026, 11, 26, 21, tzinfo=timezone.utc).timestamp())
+    Worker(factory, service).tick(datetime(2026, 11, 26, 22, tzinfo=timezone.utc).timestamp())
     with factory() as session:
         job = session.query(Job).one()
         assert job.state == 'queued'

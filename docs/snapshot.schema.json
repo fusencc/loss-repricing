@@ -8,7 +8,8 @@
             "loss_allocatable",
             "loss_pending",
             "blocked_allocatable",
-            "blocked_pending"
+            "blocked_pending",
+            "void"
           ],
           "title": "Source",
           "type": "string"
@@ -622,7 +623,7 @@
       "type": "object"
     },
     "SourceLine": {
-      "description": "四份 ERP 候选导出之一。亏损额的符号、数量粒度和原始币种在归一化前保留。",
+      "description": "ERP 候选订单的来源明细。亏损额的符号、数量粒度和原始币种在归一化前保留。",
       "properties": {
         "row_id": {
           "default": "",
@@ -638,7 +639,8 @@
             "loss_allocatable",
             "loss_pending",
             "blocked_allocatable",
-            "blocked_pending"
+            "blocked_pending",
+            "void"
           ],
           "title": "Source",
           "type": "string"
@@ -921,7 +923,8 @@
             "blocked_pending": "#/$defs/CandidateSourceIssue",
             "loss_allocatable": "#/$defs/CandidateSourceIssue",
             "loss_pending": "#/$defs/CandidateSourceIssue",
-            "online": "#/$defs/OnlineSourceIssue"
+            "online": "#/$defs/OnlineSourceIssue",
+            "void": "#/$defs/CandidateSourceIssue"
           },
           "propertyName": "source"
         },

@@ -455,13 +455,18 @@ def test_salesperson_filter_is_resolved_and_applied_at_source(tmp_path,issue):
         return httpx.Response(200,content=xlsx(headers,[['A','可配货','Tiktok','集团二部','杨颖',-1,-2,-3]]))
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         result=capture_erp_bulk(Settings(_env_file=None,runtime_dir=tmp_path,erp_username='本人',erp_password='p'),client=client,source='loss_allocatable',salesperson='杨颖')
-    assert result['capture_complete'] is (issue is None)
-    assert result['groups'][0]['filters']['username']=='杨颖'
+    group = result['groups'][0]
+    assert result['capture_complete'] is (issue not in ('unknown', 'ambiguous'))
+    assert group['filters']['username']=='杨颖'
     if issue is None:
-        assert result['groups'][0]['rows'][0]['fields']['销售员']=='杨颖'
+        assert group['rows'][0]['fields']['销售员']=='杨颖'
         assert result['salesperson']=={'name':'杨颖','id':'Y'}
     else:
-        assert result['groups'][0]['error']
+        if issue in ('wrong_owner', 'missing_owner'):
+            assert group['loss_excluded_rows'][0]['validation_reason'] == 'salesperson_mismatch'
+            assert not group['candidate_order_ids']
+        else:
+            assert group['error']
         assert not any(path.endswith('/asyncOrderListDownload') for path,body in calls)
 
 

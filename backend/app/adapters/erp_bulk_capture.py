@@ -39,7 +39,9 @@ SOURCES = {
 ERP_DEPARTMENTS = ('Tiktok一部', 'Tiktok五部', 'Tiktok十二部', 'Tiktok二十二部')
 BLOCKED_LIST = '/Api/order/list'
 BLOCKED_PAGE_SIZE = 100
-STATUS_LABELS = {4: '可配货', 3: '待处理'}
+VOID_SOURCE = 'void'
+SOURCE_KINDS = {**SOURCES, VOID_SOURCE: ('void', 8)}
+STATUS_LABELS = {4: '可配货', 3: '待处理', 8: '作废'}
 LOSS_EXPORT = '/Api/deficit/dowDeficitOrder'
 ORDER_EXPORT = '/newIp/report/orderDownload/asyncOrderListDownload'
 TASKS = '/newIp/report/download/list'
@@ -138,8 +140,6 @@ def _scope(records, bloc, *, expected_status=None, department=None, salesperson=
                                       'reason': 'ERP导出行范围与筛选不一致'})
         else:
             valid.append(row)
-    if records and not valid and order_owners is None:
-        raise SourceUnavailable('ERP导出全部有效订单的范围与筛选不一致')
     records[:] = valid
 
 
@@ -259,10 +259,7 @@ def _session(settings, client=None):
 def _save_xlsx(folder, name, content):
     path = folder / name
     path.write_bytes(content)
-    restored = path.read_bytes()
-    if restored != content:
-        raise OSError('ERP原始下载文件回读不一致')
-    return {'file': str(path), 'bytes': len(content), 'sha256': sha256(restored).hexdigest()}
+    return {'file': str(path), 'bytes': len(content), 'sha256': sha256(content).hexdigest()}
 
 
 def _all_export_rows(path):
@@ -459,15 +456,18 @@ def _prune_roster_conflicts(groups):
 
 def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, max_polls=EXPORT_POLL_LIMIT, export_batch_size=1000,
                      max_orders=None, progress=None, salesperson=None, department=None, event_callback=None,
-                     roster_salespeople=None, excluded_order_ids=()):
-    """默认核对四类候选。显式试抓按每组限额，保留完整候选名单。"""
+                     roster_salespeople=None, void_order_ids=None, excluded_order_ids=(), dedupe_blocked=False,
+                     on_candidate_orders=None):
+    """默认采常规四组；传入作废订单号（包括空集合）时只导出该组财务。"""
     if client is not None and web_session is not None:
         raise ValueError('ERP客户端与网页会话不能同时指定')
-    if source is not None and source not in SOURCES:
+    if void_order_ids is None and source is not None and source not in SOURCES:
         raise ValueError('未知的ERP候选来源')
     if department is not None and department not in ERP_DEPARTMENTS:
         raise ValueError('未知的ERP采集部门')
-    sources = [source] if source else list(SOURCES)
+    sources = [VOID_SOURCE] if void_order_ids is not None else ([source] if source else list(SOURCES))
+    if dedupe_blocked:
+        sources.sort(key=lambda name: SOURCE_KINDS[name][0] != 'blocked')
     excluded_ids = set(excluded_order_ids)
     if settings.erp_capture_platform.casefold() != 'tiktok':
         raise ValueError('当前批量下载仅支持TikTok')
@@ -510,11 +510,12 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
     folder.mkdir(parents=True)
     groups = []
     for name in sources:
-        kind, status = SOURCES[name]
-        if kind == 'loss':
-            # ERP 待复核在导出表中可显示为空白；源端 financecheck=3 排除自动放行。
-            filters = {'platform':settings.erp_capture_platform, 'bloc':settings.erp_capture_bloc,
-                       'status':status, 'financecheck':'3'}
+        kind, status = SOURCE_KINDS[name]
+        if kind != 'blocked':
+            filters = {'platform': settings.erp_capture_platform, 'bloc': settings.erp_capture_bloc, 'status': status}
+            if kind == 'loss':
+                # ERP 待复核在导出表中可显示为空白；源端 financecheck=3 排除自动放行。
+                filters['financecheck'] = '3'
             if salesperson is not None:
                 filters['username'] = salesperson
             if department is not None:
@@ -525,7 +526,7 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
             if department is not None:
                 filters['departments'] = department
         groups.append({'source':name,'kind':kind,'status':status,'filters':filters,
-                       'endpoint':LOSS_EXPORT if kind == 'loss' else BLOCKED_LIST,
+                       'endpoint':{'loss': LOSS_EXPORT, 'blocked': BLOCKED_LIST, 'void': ORDER_EXPORT}[kind],
                        'rows':[],'loss_rows':[],'candidate_order_ids':[],'selected_orders':0,
                        'total':None,'error':None,'failed_pages':[],'files':[],'pages':[],
                        'list_complete':False,'stage':'not_attempted','batches':[],
@@ -545,7 +546,10 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
         name = group['source']
         group['stage'] = 'candidate_list'
         log_event('erp.stage', stage='pool')
-        if group['kind'] == 'loss':
+        if group['kind'] == 'void':
+            ids = sorted(set(void_order_ids))
+            group['total'] = len(ids)
+        elif group['kind'] == 'loss':
             raw = post(LOSS_EXPORT, group['filters'], binary=True)
             if roster_salespeople is None:
                 group['files'].append(_save_xlsx(folder, f'{name}-loss-orders.xlsx', raw))
@@ -744,44 +748,52 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
                 with record_group_errors(group):
                     collect_candidates(post, group)
 
+            def filter_candidates(group, blocked_ids):
+                ids = group['candidate_order_ids']
+                excluded = [order for order in ids if order in excluded_ids]
+                if excluded:
+                    group['excluded_candidate_order_ids'] = excluded
+                overlaps = [order for order in ids if order in blocked_ids] if group['kind'] == 'loss' else []
+                if overlaps:
+                    group['deduped_blocked_order_ids'] = overlaps
+                if excluded or overlaps:
+                    removed = set(excluded) | set(overlaps)
+                    group['candidate_order_ids'] = [order for order in ids if order not in removed]
+                    group['loss_rows'] = [row for row in group['loss_rows'] if row['订单编号'] not in removed]
+                    group['total'] = len(group['candidate_order_ids'])
+
             def read_finance(group):
-                # 候选数组只在整页通过后扩展。名单没取全不等于已验证前缀失效。
-                if excluded_ids:
-                    excluded = [order for order in group['candidate_order_ids'] if order in excluded_ids]
-                    if excluded:
-                        group['excluded_candidate_order_ids'] = excluded
-                        group['candidate_order_ids'] = [order for order in group['candidate_order_ids']
-                                                        if order not in excluded_ids]
-                        group['loss_rows'] = [row for row in group['loss_rows'] if row['订单编号'] not in excluded_ids]
-                        group['total'] = len(group['candidate_order_ids'])
                 ids = group['candidate_order_ids'][:max_orders]
                 group['selected_orders'] = len(ids)
                 read_finance_exports(post, download, group, list(_finance_batches(group, ids, export_batch_size)))
                 if group.get('list_error'):
                     group['stage'] = 'candidate_list_incomplete'
 
-            if department is None and roster_salespeople is None:
+            collect_lists_first = (dedupe_blocked or department is not None or roster_salespeople is not None
+                                   or on_candidate_orders is not None)
+            if collect_lists_first:
                 for group in groups:
                     read_list(group)
-                    read_finance(group)
-                    with record_group_errors(group):
-                        finish_group(group)
-            else:
-                for group in groups:
-                    read_list(group)
-                if roster_salespeople is not None:
+                if roster_salespeople is not None and void_order_ids is None:
                     _prune_roster_conflicts(groups)
+                if on_candidate_orders is not None:
+                    on_candidate_orders({order for group in groups for order in group['candidate_order_ids']})
+                blocked_ids = {order for group in groups if group['kind'] == 'blocked'
+                               for order in group['candidate_order_ids'] if order not in excluded_ids} if dedupe_blocked else set()
                 for group in groups:
-                    read_finance(group)
+                    filter_candidates(group, blocked_ids)
+            for group in groups:
+                if not collect_lists_first:
+                    read_list(group)
+                    filter_candidates(group, ())
+                read_finance(group)
+                with record_group_errors(group):
+                    finish_group(group)
     except (SourceUnavailable, httpx.HTTPError, ValueError, TypeError, KeyError, OSError) as error:
         result.update(error_evidence(error))
         result['rate_limit_observed'] |= isinstance(error, ErpAccountRateLimited)
         if not any(group['error'] for group in groups):
             groups[0].update(error_evidence(error))
-    if department is not None:
-        for group in groups:
-            with record_group_errors(group):
-                finish_group(group)
     result['not_read_groups'] = [group['source'] for group in groups if group['stage'] == 'not_attempted']
     result['selection_complete'] = all(group['stage'] == 'complete' and not group['error'] for group in groups)
     result['capture_complete'] = result['selection_complete'] and max_orders is None
@@ -806,5 +818,5 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
     result['result_file'] = str(folder / 'result.json')
     log_event('erp.stage', stage='save', count=len(rows), complete=result['capture_complete'],
               limited=result['rate_limit_observed'], duration_ms=round((monotonic()-started)*1000))
-    emit('采集结果和原始Excel已保存并回读。')
+    emit('采集结果和原始Excel已保存。')
     return result

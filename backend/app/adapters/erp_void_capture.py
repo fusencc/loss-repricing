@@ -1,4 +1,5 @@
-"""Collect the previous business day's void orders from ERP's download center."""
+"""按北京时间窗口获取作废单，同一窗口复用各部门的 ERP 导出任务。"""
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import re
@@ -6,17 +7,19 @@ import re
 import httpx
 
 from app.adapters.base import SourceUnavailable
-from app.adapters.erp_bulk_capture import EXPORT_POLL_LIMIT, ORDER_EXPORT, TASKS, _scope, _workbook
+from app.adapters.erp_bulk_capture import EXPORT_POLL_LIMIT, ORDER_EXPORT, TASKS, _workbook
 from app.adapters.erp_web import error_evidence
 from app.services.erp_capture_store import write_json
+from app.services.store import BEIJING
 
 FIELDS = ('订单编号', '订单状态', '平台', '集团', '部门', '作废时间')
 FAILED = {'failure', 'failed', 'interrupted'}
 
 
-def capture_void_departments(settings, day, departments, web_session, directory, *, progress=None):
+def capture_void_departments(settings, window, departments, web_session, directory, *, progress=None):
     post, download = web_session
-    folder = Path(directory) / day.isoformat()
+    start, end = window
+    folder = Path(directory) / f'{start:%Y-%m-%dT%H%M}_{end:%Y-%m-%dT%H%M}'
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     emit = progress or (lambda _: None)
     reports, pending = {}, {}
@@ -25,22 +28,29 @@ def capture_void_departments(settings, day, departments, web_session, directory,
     def save(dept, report):
         write_json(folder / f'{dept}.json', report)
 
-    def collect(dept, report, content=None):
+    def collect(dept, report, content):
         path = folder / f'{dept}.xlsx'
-        fresh = content is not None
-        if not fresh:
-            content = path.read_bytes()
         rejected = []
         rows, _ = _workbook(content, FIELDS, rejected, required_columns=('作废时间', '部门'))
-        _scope(rows, settings.erp_capture_bloc, expected_status='作废', department=dept, excluded_rows=rejected)
-        if rejected or any(str(row.get('作废时间'))[:10] != day.isoformat() for row in rows):
-            raise SourceUnavailable('ERP 作废原表包含无效订单或超出指定范围')
-        ids = {row['订单编号'].strip() for row in rows}
-        if fresh:
-            staging = path.with_suffix('.part.xlsx')
-            staging.write_bytes(content)
-            staging.replace(path)
-        report.update(status='complete', orders=len(ids), file=str(path), error=None, error_kind=None)
+        ids = set()
+        kept = 0
+        for row in rows:
+            if (row.get('订单状态') != '作废' or str(row.get('平台')).casefold() != 'tiktok'
+                    or row.get('集团') != settings.erp_capture_bloc or str(row.get('部门')).casefold() != dept.casefold()):
+                continue
+            try:
+                cancelled = datetime.fromisoformat(str(row.get('作废时间')))
+            except ValueError:
+                continue
+            cancelled = cancelled.replace(tzinfo=BEIJING) if cancelled.tzinfo is None else cancelled.astimezone(BEIJING)
+            if start <= cancelled < end:
+                ids.add(row['订单编号'].strip())
+                kept += 1
+        staging = path.with_suffix('.part.xlsx')
+        staging.write_bytes(content)
+        staging.replace(path)
+        report.update(status='complete', orders=len(ids), order_ids=sorted(ids),
+                      skipped_rows=len(rejected) + len(rows) - kept, file=str(path), error=None, error_kind=None)
         save(dept, report)
         orders.update(ids)
         emit(f'{dept} 作废名单已就绪，{len(ids)} 单。')
@@ -51,7 +61,8 @@ def capture_void_departments(settings, day, departments, web_session, directory,
         data = post(ORDER_EXPORT, {'status': 8, 'bloc': settings.erp_capture_bloc,
                                   'platformId': settings.erp_capture_platform_id,
                                   'department': dept, 'timeType': 'cancelTime',
-                                  'startTime': day.isoformat(), 'endTime': day.isoformat()})
+                                  'startTime': start.date().isoformat(),
+                                  'endTime': (end - timedelta(microseconds=1)).date().isoformat()})
         match = re.search(r'下载任务【([^】]+)】', data) if isinstance(data, str) else None
         if not match:
             raise SourceUnavailable('ERP 未返回可关联的作废下载任务名')
@@ -66,7 +77,7 @@ def capture_void_departments(settings, day, departments, web_session, directory,
         reports[dept] = report
         try:
             if report.get('status') == 'complete':
-                collect(dept, report)
+                orders.update(report['order_ids'])
             elif report.get('status') == 'submission_unconfirmed':
                 continue
             else:

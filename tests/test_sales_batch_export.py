@@ -274,13 +274,13 @@ def test_candidates_use_erp_corrected_first_margin_even_when_other_profit_fields
     assert result == ({'O1': ('12345678901',)} if selected else {})
 
 
-@pytest.mark.parametrize('source', ['loss_allocatable', 'loss_pending', 'blocked_allocatable', 'blocked_pending'])
+@pytest.mark.parametrize('source', ['loss_allocatable', 'loss_pending', 'blocked_allocatable', 'blocked_pending', 'void'])
 def test_export_candidate_strict_order_margin(source):
     amounts = ['-1.01', '-1', '-0.01', '0']
     rows = [{'orderid': amount, 'fields': {'修正一次毛利': amount, 'item ID': '12345678901'}}
             for amount in amounts]
     capture = {'groups': [{'source': source, 'rows': rows}]}
-    expected = amounts[:3] if source.startswith('blocked_') else amounts[:1]
+    expected = amounts[:1] if source.startswith('loss_') else amounts[:3]
     assert set(select_export_candidates(capture, amounts)) == set(expected)
 
 def test_bound_export_does_not_delay_next_submission_or_retry_other_files(tmp_path, monkeypatch):
@@ -335,3 +335,108 @@ def test_bound_export_does_not_delay_next_submission_or_retry_other_files(tmp_pa
     assert not result['issues']
     checkpoints = [json.loads(Path(name).read_text()) for name in result['export_tasks']]
     assert [(v['task_id'], v['state']) for v in checkpoints] == [(p, 'downloaded') for p in 'ABC']
+
+
+@pytest.mark.parametrize(('original_delay', 'second_batch', 'replacement_delay', 'expected'), [
+    (68, False, None, ['A1']),
+    (195, True, None, ['B1', 'A1']),
+    (195, False, 120, ['A1']),
+    (None, False, 25, ['A2']),
+    (None, False, None, []),
+])
+def test_department_tail_recovery(tmp_path, monkeypatch, original_delay, second_batch,
+                                  replacement_delay, expected):
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import httpx
+    from app.adapters import sales_batch_export as sales
+
+    clock = [0]
+    starts, downloads = {}, []
+    def advance(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(sales, 'BATCH_SIZE', 1)
+    monkeypatch.setattr(sales, 'sleep', advance)
+    monkeypatch.setattr(sales, 'monotonic', lambda: clock[0])
+    products = 'AB' if second_batch else 'A'
+    delays = {'A1': original_delay, 'B1': 175, 'A2': replacement_delay}
+
+    def route(request):
+        path = request.url.path
+        if path == sales.EXPORT:
+            product = json.loads(request.content)['productIdStr']
+            if product == 'B':
+                advance(30)
+            key = product + ('2' if product + '1' in starts else '1')
+            assert key not in starts
+            starts[key] = clock[0]
+            return httpx.Response(200, json={'resp_code': 0, 'datas': None})
+        if path == sales.TASKS:
+            rows = []
+            for key, start in starts.items():
+                ready = delays[key] is not None and clock[0] >= start + delays[key]
+                rows.append({'id': key, 'taskType': 1, 'status': 3 if ready else 1,
+                             'excelUrl': 'http://121.46.237.218:19110/' + key})
+            return httpx.Response(200, json={'resp_code': 0, 'datas': {'data': rows}})
+        if path == sales.CURRENCY_RATES:
+            return httpx.Response(200, json=[])
+        key = path.lstrip('/')
+        downloads.append(key)
+        return httpx.Response(200, content=key.encode())
+
+    def parse(content, ids, bloc):
+        product = content.decode()[0]
+        assert set(ids) == {product}
+        return [(2, {'集团': bloc, '站点': 'PH', '店铺名称': 'SHOPPH', '产品ID': product,
+                     '商品ID': product, '本地主sku': product, '本地子sku': product, '平台子sku': product})]
+
+    monkeypatch.setattr(sales, '_parse_export', parse)
+    settings = SimpleNamespace(vendor_api_url=sales.ORIGIN, runtime_dir=tmp_path, erp_capture_bloc='G')
+    auth = SimpleNamespace(stopped_http_status=None, collection_headers=lambda: {}, wait_for_request=lambda: None)
+    with httpx.Client(transport=httpx.MockTransport(route)) as client:
+        result = sales.capture_sales_batch(settings, {'capture_id': 'test', 'groups': []},
+            {p: [p] for p in products}, {p: {'erp_shop': 'SHOPPH', 'shop_id': '1'} for p in products},
+            client=client, auth=auth)
+    assert downloads == expected
+    assert [v['productId'] for v in result['variants']] == [key[0] for key in expected]
+    assert [v['reason'] for v in result['issues']] == ([] if expected else ['sales_export_timeout'])
+    if second_batch or original_delay == 68:
+        assert 'A2' not in starts
+    else:
+        assert starts['A2'] >= 180
+        checkpoint = json.loads(Path(result['export_tasks'][0]).read_text())
+        assert checkpoint['original_task_id'] == 'A1'
+        assert checkpoint['replacement_task_id'] == 'A2'
+
+
+def test_failed_tail_lookup_does_not_recreate_export(monkeypatch):
+    from types import SimpleNamespace
+    import httpx
+    from app.adapters import sales_batch_export as sales
+
+    clock = [0]
+    submissions = []
+    monkeypatch.setattr(sales, 'monotonic', lambda: clock[0])
+    def route(request):
+        if request.url.path == sales.EXPORT:
+            submissions.append(clock[0])
+            return httpx.Response(200, json={'resp_code': 0, 'datas': {'id': 'original'}})
+        assert request.url.path == sales.TASKS
+        if clock[0] > 180:
+            return httpx.Response(403)
+        rows = [{'id': 'original', 'taskType': 1, 'status': 1}] if submissions else []
+        return httpx.Response(200, json={'resp_code': 0, 'datas': {'data': rows}})
+
+    auth = SimpleNamespace(collection_headers=lambda: {}, observe_collection_response=lambda r: None)
+    with httpx.Client(transport=httpx.MockTransport(route)) as client:
+        steps = sales._export_steps(client, auth, ['A'], 'G', defer_timeout=True)
+        assert next(steps) is None
+        clock[0] = 180
+        assert next(steps) is sales._DEPARTMENT_RECHECK
+        clock[0] = 181
+        with pytest.raises(httpx.HTTPStatusError):
+            next(steps)
+    assert submissions == [0]

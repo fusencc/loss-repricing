@@ -11,6 +11,7 @@ GROUP_NAMES = {
     ('loss', 3): ('loss_pending', '亏损订单／待处理'),
     ('blocked', 4): ('blocked_allocatable', '禁止发货／可配货'),
     ('blocked', 3): ('blocked_pending', '禁止发货／待处理'),
+    ('void', 8): ('void', '作废订单'),
 }
 
 

@@ -1,5 +1,6 @@
 """从集团归档的财务观察生成部门档案。原始请求、分页和 Excel 留在父归档。"""
 from collections import Counter, defaultdict
+from itertools import chain
 
 from app.adapters.erp_bulk_capture import finance_batch_scope
 
@@ -34,6 +35,8 @@ def _project_group(group, belongs):
                   selected_orders=len(candidates), fetched_rows=len(rows), files=[],
                   total=len(candidates) if group['list_complete'] else None,
                   missing_order_ids=[], status_discrepancies=discrepancies)
+    if 'deduped_blocked_order_ids' in group:
+        result['deduped_blocked_order_ids'] = [order for order in group['deduped_blocked_order_ids'] if order in belongs]
     if 'blocked_shops' in group:
         result['blocked_shops'] = {order: shop for order, shop in group['blocked_shops'].items() if order in returned}
     return result
@@ -46,7 +49,7 @@ def department_captures(parent, departments):
     sources = defaultdict(list)
     sample_orders = set(parent['tk_sample_order_ids'])
     for group in parent['groups']:
-        for order in group['candidate_order_ids']:
+        for order in chain(group['candidate_order_ids'], group.get('deduped_blocked_order_ids', ())):
             sources[order].append(group['source'])
         for row in group['rows']:
             department = row['fields'].get('部门')

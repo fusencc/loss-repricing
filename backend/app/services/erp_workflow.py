@@ -1,7 +1,8 @@
 """ERP 候选至待提价文件的只读编排；复用统一规则，不调用模型或价格上传。"""
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
-from datetime import timedelta
+from contextlib import ExitStack
+from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 from hashlib import sha256
@@ -31,6 +32,7 @@ from app.services.erp_capture_store import (
     json_artifact_bytes, load_capture, rebuild_clean_capture, save_capture, write_json, write_verified,
 )
 from app.services.erp_department_capture import department_captures
+from app.services.store import BEIJING
 from app.services.erp_pricing import save_capture_preview
 from app.services.erp_seller_candidates import summarize_seller_candidates
 
@@ -53,8 +55,9 @@ def filter_candidate_history(settings, targets, *, client=None, auth=None):
 
 
 def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, progress=None, on_department=None,
-                 departments_to_collect=None, business_date=None, void_directory=None):
-    """先采一次集团四来源，再按财务表部门批查订单；指定采集编号时回放。"""
+                 departments_to_collect=None, business_date=None, void_directory=None, round_kind='regular',
+                 on_sample_warning=None, void_window=None, on_candidate_orders=None, previous_orders=None):
+    """按轮次采集作废或四来源订单，共用部门算价流程；指定采集编号时回放。"""
     if departments_to_collect is None:
         departments_to_collect = ERP_DEPARTMENTS
     if capture_id is not None:
@@ -69,53 +72,63 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
     directory.mkdir(mode=0o700, parents=True)
     departments = []
     summary = {
-        'mode': 'department_capture', 'status': 'running', 'execution_allowed': False,
+        'mode': 'department_capture', 'round_kind': round_kind, 'status': 'running', 'execution_allowed': False,
         'department_order': list(departments_to_collect), 'departments': departments,
         'ready_prices': 0, 'artifact_dir': str(directory.resolve()),
     }
     manifest = directory / 'result.json'
     write_verified(manifest, summary)
 
-    with httpx.Client(timeout=60, trust_env=False, follow_redirects=False) as client:
+    with httpx.Client(timeout=60, trust_env=False, follow_redirects=False) as client, ExitStack() as resources:
         auth = SalesAuth(settings, client)
+        day = business_date or datetime.now(BEIJING).date()
+        # 先登记清单写入，退出时先收样品 Excel，再把各任务的最终结果写入清单。
+        resources.callback(write_json, manifest, summary)
         try:
-            daily_fees = refresh_daily_fees(settings, client=client, auth=auth)
-        except SourceUnavailable as error:
-            event('erp.failed', exception=error, source='erp', stage='collect', error_code='source_unavailable')
-            daily_fees = None
-        current_fx = _capture_round_fx(settings)
-        with _session(settings) as web_session:
-            if progress:
-                progress('阶段 1/2：按集团采集四类名单和订单财务表。')
+            web_session = resources.enter_context(_session(settings))
+            samples, sample_exports = resources.enter_context(
+                capture_tk_sample_orders(settings, web_session, directory, day=day, on_warning=on_sample_warning))
+            summary['tk_sample_exports'] = sample_exports
             try:
-                options = {}
-                void_reports = {}
-                if business_date is not None:
-                    void_day = business_date - timedelta(days=1)
-                    void_orders, void_reports = capture_void_departments(
-                        settings, void_day, ERP_DEPARTMENTS, web_session, void_directory or directory, progress=progress)
-                    write_json(directory / 'void-orders.json', {'date': void_day.isoformat(),
-                               'departments': void_reports, 'order_ids': sorted(void_orders)})
-                    summary['void_orders'] = len(void_orders)
-                    summary['void_departments'] = {name: report['status'] for name, report in void_reports.items()}
-                    if all(report['status'] != 'complete' for report in void_reports.values()):
-                        raise SourceUnavailable('作废订单名单未就绪')
-                    options['excluded_order_ids'] = void_orders
-                raw = capture_erp_bulk(settings, progress=progress, web_session=web_session, **options)
-                if business_date is not None:
-                    summary['excluded_orders'] = len({order for group in raw['groups']
-                                                       for order in group.get('excluded_candidate_order_ids', ())})
-                raw['tk_sample_order_ids'], summary['tk_sample_exports'] = capture_tk_sample_orders(
-                    settings, raw['groups'], web_session, directory)
-                parent = save_capture(settings.runtime_dir, raw)
-                summary['tk_sample_orders'] = len(parent['tk_sample_order_ids'])
-                summary['group_capture_id'] = parent['capture_id']
-                scoped, unassigned = department_captures(parent, ERP_DEPARTMENTS)
-                summary['unassigned_orders'] = unassigned
-            except Exception as error:
-                summary.update(_workflow_failure(error))
-                write_json(manifest, summary)
-                return summary
+                daily_fees = refresh_daily_fees(settings, client=client, auth=auth)
+            except SourceUnavailable as error:
+                event('erp.failed', exception=error, source='erp', stage='collect', error_code='source_unavailable')
+                daily_fees = None
+            current_fx = _capture_round_fx(settings)
+            if progress:
+                progress('阶段 1/2：按集团采集本轮订单名单和财务表。')
+            options = {'excluded_order_ids': samples}
+            if on_candidate_orders:
+                options['on_candidate_orders'] = on_candidate_orders
+            if round_kind == 'void':
+                scope = [settings.environment, settings.adapter_mode, settings.erp_capture_bloc,
+                         settings.erp_capture_platform_id]
+                void_root = (void_directory or Path(settings.runtime_dir) / 'erp-void-exports') / sha256(
+                    json_artifact_bytes(scope)).hexdigest()
+                void_orders, void_reports = capture_void_departments(
+                    settings, void_window, departments_to_collect, web_session, void_root, progress=progress)
+                duplicates = void_orders.intersection(previous_orders()) if previous_orders else set()
+                options.update(void_order_ids=void_orders, excluded_order_ids=duplicates.union(samples))
+                write_json(directory / 'void-orders.json', {
+                    'start': void_window[0].isoformat(), 'end_exclusive': void_window[1].isoformat(),
+                    'departments': void_reports, 'order_ids': sorted(void_orders),
+                    'prior_round_duplicate_ids': sorted(duplicates),
+                })
+                summary['void_orders'] = len(void_orders)
+                summary['prior_round_duplicates'] = len(duplicates)
+                summary['void_departments'] = {name: report['status'] for name, report in void_reports.items()}
+            elif business_date is not None:
+                options['dedupe_blocked'] = True
+            raw = capture_erp_bulk(settings, progress=progress, web_session=web_session, **options)
+            excluded = {order for group in raw['groups'] for order in group.get('excluded_candidate_order_ids', ())}
+            raw['tk_sample_order_ids'] = sorted(excluded.intersection(samples))
+            summary['tk_sample_list_count'] = len(samples)
+            summary['excluded_orders'] = len(excluded)
+            parent = save_capture(settings.runtime_dir, raw)
+            summary['tk_sample_orders'] = len(parent['tk_sample_order_ids'])
+            summary['group_capture_id'] = parent['capture_id']
+            scoped, unassigned = department_captures(parent, ERP_DEPARTMENTS)
+            summary['unassigned_orders'] = unassigned
             if progress:
                 progress('阶段 2/2：按财务表部门分组，批量读取订单店铺归属和原生商品明细。')
             pending = {}
@@ -123,9 +136,11 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                 capture = None
                 result = {'department': department, 'status': 'collecting', 'ready_prices': 0}
                 departments.append(result)
+                if round_kind == 'void' and void_reports[department]['status'] != 'complete':
+                    result.update(status='failed', reason='本部门作废订单名单未就绪')
+                    write_json(manifest, summary)
+                    continue
                 try:
-                    if business_date is not None and void_reports[department]['status'] != 'complete':
-                        raise SourceUnavailable('本部门作废订单名单未就绪')
                     capture = save_capture(settings.runtime_dir, scoped.pop(department))
                     if progress:
                         progress(f'{department}：按本轮已导出的订单号批查。')
@@ -135,6 +150,9 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                 except Exception as error:
                     result.update(_workflow_failure(error, capture))
                 write_json(manifest, summary)
+        except Exception as error:
+            summary.update(_workflow_failure(error))
+            return summary
 
         if pending and daily_fees and not daily_fees['raw']['shops']:
             try:
@@ -183,13 +201,12 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                 if progress:
                     progress(f"{result['department']} 处理结果：{result['status']}。")
 
-    if parent['capture_complete'] and not unassigned and all(d['status'] == 'completed' for d in departments):
-        summary['status'] = 'completed'
-    elif summary['ready_prices'] or any(department['status'] == 'completed' for department in departments):
-        summary['status'] = 'needs_attention'
-    else:
-        summary['status'] = 'blocked'
-    write_verified(manifest, summary)
+        if parent['capture_complete'] and not unassigned and all(d['status'] == 'completed' for d in departments):
+            summary['status'] = 'completed'
+        elif summary['ready_prices'] or any(department['status'] == 'completed' for department in departments):
+            summary['status'] = 'needs_attention'
+        else:
+            summary['status'] = 'blocked'
     return summary
 
 

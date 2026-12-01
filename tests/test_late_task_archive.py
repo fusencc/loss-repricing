@@ -20,7 +20,6 @@ def test_late_task_archive_replay(department, offline_http, monkeypatch):
     service, factory, prepared, transport, _, submitted = department
     config, day = service.config, prepared.day
     config.ding_tk_morning_log_folder = 'fake-detail'
-    config.ding_cancellation_log_folder = 'fake-success'
     config.ding_drive_space_id = ''
     config.ding_enabled = True
     config.ding_client_id = config.ding_client_secret = 'fixture-only'
@@ -32,15 +31,6 @@ def test_late_task_archive_replay(department, offline_http, monkeypatch):
     prepared.prices[second.key.identity()] = replace(next(iter(prepared.prices.values())),
         upload_price=second.upload_price, target_actual=second.target_actual)
     prepared.decisions.append(second)
-    order_ids = set()
-    for decision in prepared.decisions:
-        decision.trace['source_versions']['erp_capture_id'] = 'fixture-capture'
-        order_ids.update(row['order_id'] for row in decision.trace['source_rows'])
-    monkeypatch.setattr('app.services.erp_capture_store.load_capture', lambda *_: {'groups': [{'rows': [
-        {'orderid': order, 'fields': {'订单编号': order, '店铺': '测试店铺', '销售员': '测试销售员'}}
-        for order in sorted(order_ids)
-    ]}]})
-
     price_queries, message_sends = [], []
     outcome = 'unknown'
 
@@ -71,25 +61,19 @@ def test_late_task_archive_replay(department, offline_http, monkeypatch):
     monkeypatch.setattr(notifications, 'DingTalkClient', lambda _: SimpleNamespace(
         send_notice=send_notice, query_notice=lambda *_: {'state': 'accepted'}, close=lambda: None))
 
-    published, filenames, uploads = {}, {}, []
-    folders = {'morning-logs': 'fake-detail', 'success-logs': 'fake-success'}
+    published, uploads = [], []
 
     def drive(args, directory):
-        folder = folders[directory.parent.name]
-        node = f'{folder}-node'
+        assert directory.parent.name == 'morning-logs'
         if args[1] == '+list':
-            return {'files': [{'name': filenames[folder], 'nodeId': node, 'type': 'FILE'}]
-                    if folder in filenames else [], 'hasMore': False}
-        assert args[1] == '+upload'
-        target = args[args.index('--node') + 1] if '--node' in args else None
-        uploads.append((folder, target))
-        filenames[folder] = args[args.index('--file') + 1]
-        with closing(load_workbook(directory / filenames[folder], read_only=True)) as book:
-            if folder == 'fake-detail':
-                published[folder] = [row[8] for row in list(book['明细'].values)[1:]]
-            else:
-                published[folder] = sum(1 for _ in book['成功清单'].values) - 1
-        return {'nodeId': node}
+            assert args[args.index('--folder') + 1] == 'fake-detail'
+            return {'files': [], 'hasMore': False}
+        assert args[1] == '+upload' and args[args.index('--folder') + 1] == 'fake-detail'
+        filename = args[args.index('--file') + 1]
+        uploads.append(filename)
+        with closing(load_workbook(directory / filename, read_only=True)) as book:
+            published[:] = [row[8] for row in list(book['明细'].values)[1:]]
+        return {'nodeId': 'fake-detail-node'}
 
     monkeypatch.setattr(morning_log, '_dws', drive)
     worker = Worker(factory, service)
@@ -97,11 +81,11 @@ def test_late_task_archive_replay(department, offline_http, monkeypatch):
     worker.tick(now.timestamp())
     notifications.dispatch_notices(factory, config)
     assert len(submitted) == 2 and len(message_sends) == 1
-    assert published['fake-detail'] == ['已提价', '已提价'] and published['fake-success'] > 0
+    assert published == ['已提价', '已提价']
 
     service.reconcile(tasks_only=True)
     worker.tick(now.timestamp() + 61)
-    assert len(uploads) == 2
+    assert uploads == [f'{day.month}.{day.day}早上运行日志.xlsx']
     outcome = 'rejected'
     service.reconcile(tasks_only=True)
     with factory() as session:

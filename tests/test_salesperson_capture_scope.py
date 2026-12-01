@@ -158,4 +158,5 @@ def test_salesperson_cli_checks_order_ownership_before_finance_and_on_download(
         if issue == 'missing_id':
             assert not group['list_complete'] and not submissions
         else:
-            assert group['list_complete'] and group['batches'][0]['status'] == 'failed'
+            assert group['list_complete'] and group['batches'][0]['status'] == 'partial'
+            assert group['batches'][0]['excluded_rows'][0]['validation_reason'] == 'salesperson_mismatch'
