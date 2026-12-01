@@ -98,29 +98,31 @@ def test_daily_archive_to_public_records_with_mixed_receipts(department, departm
     assert len(submissions) == 2
 
 
-def test_december_first_daily_job_stops_before_upload(department, monkeypatch):
+def test_december_first_daily_dispatches_prepared_prices(department, monkeypatch):
     from datetime import date
+    from app.services import erp_department_pricing
 
     service, factory, _, _, _, _ = department
     day = date(2026, 12, 1)
     now = datetime.combine(day, time(5), store.BEIJING)
     monkeypatch.setattr(store, 'utcnow', lambda: now)
     monkeypatch.setattr(scheduled_departments, 'ERP_DEPARTMENTS', ('Tiktok一部',))
-    monkeypatch.setattr(execution.PricingService, 'run_department_batch',
-                        lambda *a, **kw: (_ for _ in ()).throw(AssertionError('unexpected upload')))
+    sent = []
+    prepared = object()
 
-    def collect(config, *, on_department, departments_to_collect, **kwargs):
+    def collect(config, *, on_department, **kwargs):
+        assert not config.live_submit_enabled
         assert kwargs['business_date'] == day
-        on_department({'department': 'Tiktok一部', 'status': 'completed', 'ready_prices': 3,
-                       'capture_id': 'department-capture', 'preview_id': 'price-preview'})
-        return {'group_capture_id': 'group-capture'}
+        on_department({'department': 'Tiktok一部', 'status': 'completed', 'ready_prices': 1})
+        return {}
 
     monkeypatch.setattr(scheduled_departments, 'run_workflow', collect)
+    monkeypatch.setattr(erp_department_pricing, 'load_department_batch', lambda *args: prepared)
+    monkeypatch.setattr(execution.PricingService, 'run_department_batch',
+                        lambda self, job_id, batch, **kwargs: sent.append(batch))
     job_id = store.enqueue(factory, 'run', {'date': day.isoformat()}, f'daily:{day.isoformat()}')
     Worker(factory, service).tick(now.timestamp())
+
+    assert sent == [prepared]
     with factory() as session:
-        job = session.get(Job, job_id)
-        assert job.state == 'done'
-        assert job.payload['department_previews']['Tiktok一部']['preview_id'] == 'price-preview'
-        assert not job.payload.get('archive_pending')
-        assert not list(session.scalars(select(Execution)))
+        assert session.get(Job, job_id).state == 'done'

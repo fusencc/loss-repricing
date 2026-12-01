@@ -100,13 +100,9 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                     summary['void_departments'] = {name: report['status'] for name, report in void_reports.items()}
                     if all(report['status'] != 'complete' for report in void_reports.values()):
                         raise SourceUnavailable('作废订单名单未就绪')
-                    options.update(blocked_filter_only=not settings.erp_blocked_price_enabled,
-                                   excluded_order_ids=void_orders)
+                    options['excluded_order_ids'] = void_orders
                 raw = capture_erp_bulk(settings, progress=progress, web_session=web_session, **options)
-                if raw.get('blocked_pricing_exclusion_complete') is False:
-                    raise SourceUnavailable('禁止发货名单未取全，无法完成本轮订单排除')
                 if business_date is not None:
-                    summary['blocked_orders_for_exclusion'] = len(raw.get('blocked_order_ids_for_exclusion', ()))
                     summary['excluded_orders'] = len({order for group in raw['groups']
                                                        for order in group.get('excluded_candidate_order_ids', ())})
                 raw['tk_sample_order_ids'], summary['tk_sample_exports'] = capture_tk_sample_orders(

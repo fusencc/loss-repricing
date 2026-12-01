@@ -459,7 +459,7 @@ def _prune_roster_conflicts(groups):
 
 def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, max_polls=EXPORT_POLL_LIMIT, export_batch_size=1000,
                      max_orders=None, progress=None, salesperson=None, department=None, event_callback=None,
-                     roster_salespeople=None, blocked_filter_only=False, excluded_order_ids=()):
+                     roster_salespeople=None, excluded_order_ids=()):
     """默认核对四类候选。显式试抓按每组限额，保留完整候选名单。"""
     if client is not None and web_session is not None:
         raise ValueError('ERP客户端与网页会话不能同时指定')
@@ -760,30 +760,15 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
                 if group.get('list_error'):
                     group['stage'] = 'candidate_list_incomplete'
 
-            if blocked_filter_only:
-                blocked = [group for group in groups if group['kind'] == 'blocked']
-                for group in blocked:
-                    read_list(group)
-                result['blocked_pricing_exclusion_complete'] = all(group['list_complete'] for group in blocked)
-                if not result['blocked_pricing_exclusion_complete']:
-                    raise SourceUnavailable('禁止发货名单未取全，无法完成本轮订单排除')
-                blocked_ids = {order for group in blocked for order in group['candidate_order_ids']}
-                excluded_ids.update(blocked_ids)
-                result['blocked_order_ids_for_exclusion'] = sorted(blocked_ids)
-                for group in blocked:
-                    group.update(candidate_order_ids=[], total=0, stage='complete')
             if department is None and roster_salespeople is None:
                 for group in groups:
-                    if blocked_filter_only and group['kind'] == 'blocked':
-                        continue
                     read_list(group)
                     read_finance(group)
                     with record_group_errors(group):
                         finish_group(group)
             else:
                 for group in groups:
-                    if not blocked_filter_only or group['kind'] != 'blocked':
-                        read_list(group)
+                    read_list(group)
                 if roster_salespeople is not None:
                     _prune_roster_conflicts(groups)
                 for group in groups:

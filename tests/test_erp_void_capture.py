@@ -77,33 +77,41 @@ def test_finance_submits_batches_before_polling_and_preserves_batch_order(tmp_pa
     assert result['capture_complete']
 
 
-def test_blocked_and_void_orders_do_not_reach_finance_even_when_in_loss(tmp_path):
+def test_four_sources_keep_blocked_orders_and_exclude_only_void_before_finance(tmp_path):
     from app.adapters import erp_bulk_capture as bulk
 
     headers = ['订单编号', '订单状态', '平台', '集团', '部门', '毛利', '修正毛利', '修正一次毛利']
-    submissions = []
+    expected = {
+        4: (['common', 'void', 'loss-only'], ['common', 'void', 'blocked-only']),
+        3: (['pending-loss', 'pending-void'], ['pending-blocked', 'pending-void']),
+    }
+    submissions = {}
 
-    def workbook(ids, status='可配货'):
-        return xlsx(headers, [[order, status, 'Tiktok', '集团二部', 'Tiktok一部', -1, -1, -1] for order in ids])
+    def workbook(ids, status):
+        return xlsx(headers, [[order, bulk.STATUS_LABELS[status], 'Tiktok', '集团二部', 'Tiktok一部', -1, -1, -1]
+                              for order in ids])
 
     def post(path, body, **kwargs):
         if path == bulk.BLOCKED_LIST:
             status = body['status']
-            ids = ['common', 'blocked-only'] if status == 4 else []
+            ids = expected[status][1]
             return {'records': [{'orderid': order, 'status': str(status), 'jzfh': '1', 'platform': 'Tiktok'}
                                 for order in ids], 'total': len(ids)}
         if path == bulk.LOSS_EXPORT:
-            return workbook(['common', 'void', 'eligible'] if body['status'] == 4 else [], bulk.STATUS_LABELS[body['status']])
+            return workbook(expected[body['status']][0], body['status'])
         if path == bulk.ORDER_EXPORT:
-            submissions.append(body['orderIdList'])
-            return '下载任务【finance】'
-        return [{'fileName': 'finance', 'source': 'orderList', 'id': 'finance',
-                 'status': 'success', 'downloadUrl': 'finance'}]
+            name = str(len(submissions))
+            submissions[name] = body['orderIdList']
+            return f'下载任务【{name}】'
+        return [{'fileName': name, 'source': 'orderList', 'id': name,
+                 'status': 'success', 'downloadUrl': name} for name in submissions]
 
     settings = Settings(_env_file=None, runtime_dir=tmp_path)
-    result = bulk.capture_erp_bulk(settings, blocked_filter_only=True, excluded_order_ids={'void'},
-                                   web_session=(post, lambda _: workbook(['eligible'])))
-    assert submissions == [['eligible']]
-    assert result['groups'][0]['excluded_candidate_order_ids'] == ['common', 'void']
-    assert result['blocked_order_ids_for_exclusion'] == ['blocked-only', 'common']
+    result = bulk.capture_erp_bulk(settings, excluded_order_ids={'void', 'pending-void'},
+                                  web_session=(post, lambda name: workbook(
+                                      submissions[name], 4 if name in ('0', '2') else 3)))
+    assert list(submissions.values()) == [
+        ['common', 'loss-only'], ['pending-loss'], ['common', 'blocked-only'], ['pending-blocked']]
+    assert [group['excluded_candidate_order_ids'] for group in result['groups']] == [
+        ['void'], ['pending-void'], ['void'], ['pending-void']]
     assert result['capture_complete']

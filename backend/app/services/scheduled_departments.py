@@ -1,6 +1,5 @@
 """四部门日任务。已保存的部门批次从未领取的商品继续，无须重采。"""
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date
 from pathlib import Path
 
 from sqlalchemy import select
@@ -14,13 +13,6 @@ from app.services.erp_workflow import run_workflow
 from app.services.store import ERP_DEPARTMENT_RUN, department_batch_key
 
 
-PREVIEW_ONLY_DAY = date(2026, 12, 1)
-
-
-def preview_only_daily(job, day):
-    return job.kind == 'run' and day == PREVIEW_ONLY_DAY
-
-
 def run_daily_departments(service, job, day):
     from app.services.erp_department_pricing import load_department_batch
     from app.services.execution import PricingService
@@ -29,12 +21,9 @@ def run_daily_departments(service, job, day):
     round_id = job.id if job.kind == ERP_DEPARTMENT_RUN else None
     batches = dict(job.payload.get('department_batches', {}))
     empty = set(job.payload.get('empty_departments', ()))
-    preview_only = preview_only_daily(job, day)
-    previews = dict(job.payload.get('department_previews', {}))
-    finished = previews.keys() if preview_only else batches.keys() | empty
-    remaining = [name for name in ERP_DEPARTMENTS if name not in finished]
+    remaining = [name for name in ERP_DEPARTMENTS if name not in batches and name not in empty]
     with service.factory() as session:
-        keys = {} if preview_only else {department_batch_key(day, name, round_id): name for name in remaining}
+        keys = {department_batch_key(day, name, round_id): name for name in remaining}
         saved = {keys[key]: batch_id for key, batch_id in session.execute(select(Batch.run_key, Batch.id)
                  .where(Batch.mode == 'live', Batch.run_key.in_(keys)))} if keys else {}
     collect = tuple(name for name in remaining if name not in saved)
@@ -70,20 +59,6 @@ def run_daily_departments(service, job, day):
 
     def usable(scope):
         return scope['status'] != 'failed' and scope.get('fx_status') != 'unavailable'
-
-    if preview_only:
-        def preview_ready(scope):
-            if usable(scope):
-                previews[scope['department']] = {key: scope.get(key) for key in (
-                    'status', 'capture_id', 'preview_id', 'artifact_dir', 'ready_prices')}
-                checkpoint(department_previews=previews)
-
-        if collect:
-            collect_departments(preview_ready)
-        unavailable = [name for name in collect if name not in previews]
-        if unavailable:
-            raise SourceUnavailable('部门待上传结果未就绪：' + '、'.join(unavailable))
-        return None
 
     with ThreadPoolExecutor(max_workers=len(ERP_DEPARTMENTS)) as uploads:
         pending = {uploads.submit(execute, saved_id=batch_id): name for name, batch_id in saved.items()}
