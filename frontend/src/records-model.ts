@@ -41,6 +41,7 @@ export interface RecordData {
   scope_issues: { salesperson: string; department: string; business_date: string; capture_id: string; reason: string }[]
   departments: { id: string; name: string; total: number }[]; department: string | null
   total: number; shops: number; counts: Partial<Record<ItemStatus, number>>; items: RecordItem[]
+  matched_total?: number; next_offset?: number | null; display_counts?: Partial<Record<RecordDisplayState, number>>
 }
 // 页面只展示三态；上传结果未知的记录并入待处理，保留明确的原因说明。
 export const recordDisplayStates = ['已提价', '待处理', '不调价'] as const

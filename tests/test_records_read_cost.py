@@ -112,3 +112,57 @@ def test_continuous_commits_are_coalesced_for_five_seconds(client, tmp_path, mon
         assert standalone.get('/api/records').json() == first
         clock[0] += 4
         assert standalone.get('/api/records').json()['total'] == 1
+
+
+def test_dated_detail_sql_excludes_historical_execution_projection(client, monkeypatch):
+    from app.models import Execution
+    from test_records_api import key
+    with client.app.state.factory.begin() as session:
+        for index in range(140):
+            ident = f'history-{index}'
+            session.add(Item(id=ident, batch_id='b0', variant_id=ident, key=key(0),
+                status='待处理', phase='done', reason='历史',
+                decision={'trace': {'online_rows': [{'key': key(0),
+                    'profit_check': {'department': 'Tiktok一部'}}]}},
+                updated_at='2025-10-31T02:00:00Z'))
+            session.flush()
+            session.add(Execution(id=ident, item_id=ident, variant_id=ident, state='verified',
+                request={}, response={}, evidence={}, created_at='2025-10-31T02:00:00Z',
+                updated_at='2025-10-31T02:00:00Z'))
+    with client.app.state.factory() as session:
+        execute = session.execute
+        projected = []
+        statements = []
+        def track(statement, *args, **kwargs):
+            result = execute(statement, *args, **kwargs)
+            if 'request_current_actual' in str(statement):
+                statements.append(str(statement))
+                rows = result.all()
+                projected.extend(row.id for row in rows)
+                return rows
+            return result
+        monkeypatch.setattr(session, 'execute', track)
+        data = department_records(session, 'department:Tiktok一部', seller='seller:seller-1',
+            start='2026-11-17', end='2026-11-17')
+    assert projected == ['i3']
+    assert 'batches.business_date >=' in statements[0]
+    assert 'batches.business_date <=' in statements[0]
+    assert [row['id'] for row in data['items']] == ['i3']
+    assert next(row for row in data['departments'] if row['name'] == 'Tiktok五部')['total'] == 1
+
+
+def test_empty_dated_detail_preserves_historical_department_and_scope_issues(client):
+    with client.app.state.factory.begin() as session:
+        batch = session.get(Batch, 'b0')
+        batch.mode = 'live'
+        batch.run_key = f'erp-roster:history:旧销售:{batch.business_date}'
+        batch.snapshot = {'source_versions': {'erp_roster_salesperson': '旧销售',
+            'erp_roster_department': '历史部门'}, 'erp_roster_filter_log': {
+                'capture_complete': False, 'department': '历史部门',
+                'salesperson': '旧销售', 'capture_id': 'incomplete'}}
+    with client.app.state.factory() as session:
+        data = department_records(session, 'department:历史部门', start='2026-12-01', end='2026-12-01')
+        fixed = department_records(session, 'department:Tiktok十二部', start='2026-12-01', end='2026-12-01')
+    assert data['items'] == [] and data['total'] == 0
+    assert data['scope_issues'][0]['salesperson'] == '旧销售'
+    assert fixed['items'] == []

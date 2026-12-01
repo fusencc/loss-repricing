@@ -148,3 +148,6 @@
   .records-log-state{grid-column:1;grid-row:2;align-items:flex-start}
   .records-log-stages{grid-column:1;grid-row:3}
 }
+.records-log-pagination{display:flex;align-items:center;justify-content:center;gap:16px;padding:18px;color:var(--r-muted);font-size:13px}
+.records-log-pagination button{padding:8px 16px;border:1px solid currentColor;border-radius:8px;background:transparent;color:var(--r-mint);cursor:pointer}
+.records-log-pagination button:disabled{opacity:.5;cursor:wait}

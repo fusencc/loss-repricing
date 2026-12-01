@@ -178,7 +178,8 @@ test('records page caches summaries and isolates late messages across switches a
   await page.loadDetails()
   assert.deepEqual(page.logItems, detailRows)
   let completeRefresh
-  globalThis.fetch = async () => new Promise(resolve => { completeRefresh = resolve })
+  let refreshResponse
+  globalThis.fetch = async () => refreshResponse ??= new Promise(resolve => { completeRefresh = resolve })
   sources.at(-1).emit(snapshot(twelfth, [item('甲')]))
   assert.equal(page.detailLoading, true)
   assert.deepEqual(page.logItems, detailRows, 'refreshing the same seller/date keeps existing content visible')
@@ -187,6 +188,7 @@ test('records page caches summaries and isolates late messages across switches a
   await refreshingDetails
   assert.deepEqual(page.logItems, [{ id: 'updated' }])
   assert.equal(page.detailLoading, false)
+  refreshResponse = undefined
   page.logRange = { start: '2026-12-01', end: '2026-12-01' }
   await nextTick()
   assert.deepEqual(page.logItems, [], 'changing dates never shows the previous range as current results')

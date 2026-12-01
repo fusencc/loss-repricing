@@ -100,8 +100,8 @@ test('download uses XLSX filename and blob, clicks once, then releases object UR
 
 test('RecordsPage exposes exact download hint and keeps seller-only click behavior', async () => {
   const source = await readFile(new URL('../src/RecordsPage.vue', import.meta.url), 'utf8')
-  assert.match(source, /title="下载当日Excel" aria-label="下载当日Excel" @click\.stop="downloadTodaySeller\(group\)"/)
-  assert.match(source, /const items = await sellerDetails\(group.id, range\)/)
+  assert.match(source, /title="下载当日Excel" aria-label="下载当日Excel" :disabled="downloadBusy\(group.id\)" :aria-busy="downloadBusy\(group.id\)" @click\.stop="downloadTodaySeller\(group\)"/)
+  assert.match(source, /const items = await sellerDetails\(group.id, range, dept\)/)
   assert.match(source, /await downloadSellerExcel\(\{ name: group.name, items \}, name, range\)/)
   assert.match(source, /Excel 下载未成功，请重试。/)
   assert.doesNotMatch(source, /下载个人数据|提价记录\.json/)
@@ -109,9 +109,9 @@ test('RecordsPage exposes exact download hint and keeps seller-only click behavi
 
 test('dialog downloads the same date slice as the list without applying status or keyword filters', async () => {
   const source = await readFile(new URL('../src/RecordsPage.vue', import.meta.url), 'utf8')
-  assert.match(source, /downloadRange\(activeSeller, logRange\)/)
+  assert.match(source, /downloadRange\(activeSeller, logRange, 'dialog'\)/)
   assert.match(source, /<SellerRecordLogs[^>]*:items="logItems"/)
-  assert.match(source, /:disabled="detailLoading"/)
+  assert.match(source, /:disabled="downloadBusy\(activeSeller.id, 'dialog'\)"/)
 
   const range = { start: '2026-11-24', end: '2026-11-25' }
   const items = group.items.map((record, index) => ({ ...record, business_date: `2026-11-${23 + index}` }))

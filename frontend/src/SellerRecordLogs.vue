@@ -9,14 +9,17 @@ import { recordPrice, recordTone, recordStatusLabel, recordDisplayStates, countR
   changeLabel, isPositiveChange, isNegativeAmount, filterRecordItems, stagePriceLabel, recordStageLabel, recordStateReason,
   type RecordStatusFilter, type RecordItem } from './records-model'
 
-const props = defineProps<{ items: RecordItem[]; emptyMessage: string }>()
+const props = defineProps<{ items: RecordItem[]; emptyMessage: string;
+  total?: number; counts?: Partial<Record<RecordStatusFilter, number>>; matchedTotal?: number;
+  status?: RecordStatusFilter; keyword?: string; hasMore?: boolean; loadingMore?: boolean }>()
+const emit = defineEmits<{ filter: [status: RecordStatusFilter, keyword: string]; more: [] }>()
 
-const statusFilter = ref<RecordStatusFilter>('全部')
-const keyword = ref('')
+const statusFilter = computed(() => props.status ?? '全部')
+const keyword = computed(() => props.keyword ?? '')
 const statuses: RecordStatusFilter[] = ['全部', ...recordDisplayStates]
-// 状态数字反映选中日期，不随关键词或状态筛选缩减。
-const counts = computed(() => countRecordStatuses(props.items))
-const visibleItems = computed(() => filterRecordItems(props.items, statusFilter.value, keyword.value))
+// 分页时数字来自后端完整日期范围，不以当前十条重新统计。
+const counts = computed(() => props.counts ?? countRecordStatuses(props.items))
+const visibleItems = computed(() => props.total !== undefined ? props.items : filterRecordItems(props.items, statusFilter.value, keyword.value))
 
 const searchInput = ref<HTMLInputElement | null>(null)
 </script>
@@ -28,12 +31,13 @@ const searchInput = ref<HTMLInputElement | null>(null)
         <button v-for="state in statuses" :key="state" type="button"
           :aria-pressed="statusFilter === state"
           :class="{ active: statusFilter === state }"
-          @click="statusFilter = state"><i v-if="state !== '全部'" class="records-log-filter-dot" :class="recordTone(state)" aria-hidden="true"></i>{{ state }} <span class="records-log-filter-count">{{ state === '全部' ? items.length : counts[state] }}</span></button>
+          @click="emit('filter', state, keyword)"><i v-if="state !== '全部'" class="records-log-filter-dot" :class="recordTone(state)" aria-hidden="true"></i>{{ state }} <span class="records-log-filter-count">{{ state === '全部' ? (total ?? items.length) : (counts[state] ?? 0) }}</span></button>
       </div>
       <div class="records-log-search" role="search">
-        <input ref="searchInput" v-model="keyword" type="search"
+        <input ref="searchInput" :value="keyword" type="search"
           placeholder="搜索 SKU / 商品 / 店铺" aria-label="按SKU、商品或店铺筛选日志"
-          @keydown.esc="keyword = ''" />
+          @input="emit('filter', statusFilter, ($event.target as HTMLInputElement).value)"
+          @keydown.esc="emit('filter', statusFilter, '')" />
         <Search aria-hidden="true" class="records-log-search-icon" />
       </div>
     </div>
@@ -95,8 +99,12 @@ const searchInput = ref<HTMLInputElement | null>(null)
         <SkuPriceReferenceView :reference="item.decision?.sku_price_reference" :price-limit="item.decision?.price_limit" />
       </article>
       <p v-if="!visibleItems.length" class="records-log-empty" role="status">
-        {{ items.length ? '当前筛选没有匹配的日志，可换状态或清空关键词。' : emptyMessage }}
+        {{ (total ?? items.length) ? '当前筛选没有匹配的日志，可换状态或清空关键词。' : emptyMessage }}
       </p>
+      <div v-if="items.length" class="records-log-pagination">
+        <span>已显示 {{ items.length }} / {{ matchedTotal ?? items.length }} 条</span>
+        <button v-if="hasMore" type="button" :disabled="loadingMore" @click="emit('more')">{{ loadingMore ? '正在加载…' : '加载更多（10条）' }}</button>
+      </div>
     </div>
   </div>
 </template>

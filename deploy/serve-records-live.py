@@ -54,11 +54,13 @@ def create_records_app(database_path: Path, bindings_path: Path):
     def health():
         return {'mode': 'live', 'read_only': True}
 
-    def read_records(department, *, view='detail', seller=None, start=None, end=None):
+    def read_records(department, *, view='detail', seller=None, start=None, end=None,
+                     limit=None, offset=0, keyword='', status=None):
         bindings = json.loads(bindings_path.read_text()) if bindings_path.exists() else []
         with Session(engine) as session:
             return department_records(session, department, mode='live', view=view,
-                seller=seller, start=start, end=end, bindings=bindings)
+                seller=seller, start=start, end=end, bindings=bindings, limit=limit,
+                offset=offset, keyword=keyword, status=status)
 
     def payload(department, view='detail'):
         key = (department, view)
@@ -92,10 +94,12 @@ def create_records_app(database_path: Path, bindings_path: Path):
 
     @app.get('/api/records')
     def records(department: str | None = None, seller: str | None = None,
-                start: str | None = None, end: str | None = None):
+                start: str | None = None, end: str | None = None, limit: int | None = None,
+                offset: int = 0, keyword: str = '', status: str | None = None):
         try:
-            if seller is not None or start is not None or end is not None:
-                return read_records(department, seller=seller, start=start, end=end)
+            if seller is not None or start is not None or end is not None or limit is not None or keyword or status:
+                return read_records(department, seller=seller, start=start, end=end,
+                                    limit=limit, offset=offset, keyword=keyword, status=status)
             return Response(payload(department), media_type="application/json")
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc

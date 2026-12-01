@@ -355,8 +355,9 @@ def combine_pricing_process(items):
 
 
 def department_records(session, department=None, *, mode=None, runtime_dir=None,
-                       view='detail', seller=None, start=None, end=None, bindings=()):
-    """全部已保存批次，不按 SKU 去重，不截断；未知部门有独立选项。"""
+                       view='detail', seller=None, start=None, end=None, bindings=(),
+                       limit=None, offset=0, keyword='', status=None):
+    """保存记录先按过程合并；详情可分页，完整导出不传 limit。"""
     # A batch snapshot can contain thousands of products. Read its display fields
     # once per batch instead of decoding the whole snapshot once per item.
     fields = ('source_versions', 'erp_roster_filter_log', 'erp_reconciliation',
@@ -405,9 +406,23 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
         *(Item.decision[k].label(k) for k in ('current_actual', 'target_actual', 'upload_price', 'reason_code')),
         Execution.state, Execution.response['status'].label('submit_status'),
         Execution.evidence['row_status'].label('row_status'),
+        Execution.evidence['price_record']['shop_name'].label('archive_shop_name'),
+        Execution.request['trace']['erp_department']['shop_name'].label('request_shop_name'),
+        Execution.request['trace']['erp_roster_upload']['authorization']['shop_name'].label('authorized_shop_name'),
         Execution.request['key'].label('request_key'),
         *(Execution.request[k].label('request_' + k) for k in ('current_actual', 'target_actual', 'upload_price')))
         .outerjoin(Execution, Execution.item_id == Item.id))
+    # 详情按业务日先在 SQL 缩小商品和执行读取；历史归属扫描仅用于保留部门目录。
+    # 摘要/目录仍读历史状态，保留历史人员、最新成功记录和原有统计口径。
+    if view == 'detail':
+        dated_batches = select(Batch.id)
+        if mode is not None:
+            dated_batches = dated_batches.where(Batch.mode == mode)
+        if start is not None:
+            dated_batches = dated_batches.where(Batch.business_date >= start)
+        if end is not None:
+            dated_batches = dated_batches.where(Batch.business_date <= end)
+        light_query = light_query.where(Item.batch_id.in_(dated_batches))
     lightweight = {}
     selected_ids = {row[0] for row in selected_rows}
     for row in session.execute(light_query):
@@ -422,11 +437,13 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
             owner = next((b['seller'] for b in bindings if b['key'] == row.key), owner)
         execution = (SimpleNamespace(state=row.state, response={'status': row.submit_status},
                        evidence={'row_status': row.row_status}) if row.state else None)
-        status, reason = upload_outcome(scope, execution)
+        record_status, reason = upload_outcome(scope, execution)
+        shop_name = display_text(row.archive_shop_name) or display_text((row.erp_department or {}).get('shop_name'))
         if row.request_key and all(row.request_key.get(k) == row.key.get(k) for k in KEY_FIELDS):
             decision = {k: row._mapping['request_' + k] for k in ('current_actual', 'target_actual', 'upload_price')}
-        lightweight[row.id] = {'id': row.id, 'key': row.key, 'seller': owner, 'business_date': batch.business_date,
-            'mode': batch.mode, 'status': status, 'reason': reason, 'updated_at': row.updated_at,
+            shop_name = display_text(row.archive_shop_name) or display_text(row.request_shop_name) or display_text(row.authorized_shop_name)
+        lightweight[row.id] = {'id': row.id, 'key': row.key, 'shop_name': shop_name, 'seller': owner, 'business_date': batch.business_date,
+            'mode': batch.mode, 'status': record_status, 'reason': reason, 'updated_at': row.updated_at,
             'decision': decision, 'execution': {'state': row.state, 'submit_status': row.submit_status,
                 'row_status': row.row_status} if execution else None}
     merged = combine_pricing_process([lightweight[ident] for ident, _, _ in selected_rows if ident in lightweight])
@@ -445,21 +462,31 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
         group = sellers.setdefault(ident, {'id': ident, 'name': owner['name'], 'assigned': owner['id'] is not None,
             'total': 0, 'counts': {'已提价': 0, '待处理': 0, '不调价': 0}, 'latestPriced': None})
         group['total'] += 1
-        status = display_status(record)
+        record_status = display_status(record)
         if record['business_date'] == today:
-            group['counts'][status] += 1
-        if status == '已提价' and group['latestPriced'] is None:
+            group['counts'][record_status] += 1
+        if record_status == '已提价' and group['latestPriced'] is None:
             group['latestPriced'] = record['id']
     if view in {'summary', 'directory'}:
         wanted = {g['latestPriced'] for g in sellers.values()} if view == 'summary' else set()
     else:
-        wanted = {r['id'] for r in merged if
+        scoped = [r for r in merged if
             (seller is None or ('seller:' + r['seller']['id'] if r['seller']['id'] is not None else 'unassigned') == seller)
-            and (start is None or r['business_date'] >= start) and (end is None or r['business_date'] <= end)}
+            and (start is None or r['business_date'] >= start) and (end is None or r['business_date'] <= end)]
+        scope_counts = dict.fromkeys(('已提价', '待处理', '不调价'), 0) | dict(Counter(display_status(r) for r in scoped))
+        scope_shops = len({(r['key'].get('platform'), r['key'].get('shop_id')) for r in scoped})
+        query_text = keyword.strip().lower()
+        matched = [r for r in scoped if (status is None or status == '全部' or display_status(r) == status)
+                   and (not query_text or query_text in '\n'.join(str(v) for v in (
+                       r['key'].get('sku'), r['key'].get('product_id'), r['key'].get('item_id'),
+                       r.get('shop_name'), r['key'].get('shop_id')) if v).lower())]
+        matched_total = len(matched)
+        page = matched[offset:offset + limit] if limit is not None else matched
+        wanted = {r['id'] for r in page}
     selected_rows = [row for row in selected_rows if row[0] in wanted]
     details = {}
-    for offset in range(0, len(selected_rows), 500):
-        ids = [row[0] for row in selected_rows[offset:offset + 500]]
+    for chunk_start in range(0, len(selected_rows), 500):
+        ids = [row[0] for row in selected_rows[chunk_start:chunk_start + 500]]
         details.update((item.id, item) for item in session.scalars(select(Item).where(Item.id.in_(ids))))
     chosen = [(details[ident], batch, dept) for ident, batch, dept in selected_rows if ident in details]
     @lru_cache(maxsize=None)
@@ -486,8 +513,8 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
 
     projected = []
     executions = {}
-    for offset in range(0, len(chosen), 500):
-        ids = [row[0].id for row in chosen[offset:offset + 500]]
+    for chunk_start in range(0, len(chosen), 500):
+        ids = [row[0].id for row in chosen[chunk_start:chunk_start + 500]]
         executions.update((e.item_id, e) for e in session.scalars(
             select(Execution).where(Execution.item_id.in_(ids))))
     for item, batch, dept in chosen:
@@ -513,7 +540,7 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
             'business_date': today, 'updated_at': max((r['updated_at'] for r in merged), default=None)}
     for entry in departments:
         if entry['id'] == selected:
-            entry['total'] = len(items)
+            entry['total'] = len(scoped)
     # 无法完成采集的人员没有可信商品键，单独显示范围异常，不伪造商品或零保护数量。
     scope_issues = []
     for saved in batches.values():
@@ -527,8 +554,9 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
                 'reason': '采集未完成，三天调价保护数量无法确认'})
     return {
         'scope_issues': scope_issues,
-        'departments': departments, 'department': selected, 'total': len(items),
-        'counts': dict(Counter(item['status'] for item in items)),
-        'shops': len({(item.key.get('platform'), item.key.get('shop_id')) for item, _, _ in chosen}),
+        'departments': departments, 'department': selected, 'total': len(scoped),
+        'counts': dict(Counter(r['status'] for r in scoped)), 'display_counts': scope_counts, 'shops': scope_shops,
+        'matched_total': matched_total,
+        'next_offset': offset + len(items) if limit is not None and offset + len(items) < matched_total else None,
         'items': items,
     }

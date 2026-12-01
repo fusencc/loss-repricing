@@ -29,7 +29,7 @@ test('date controls and download are together and leave extra space beside the c
   assert.match(source, /<h2[^>]*>\{\{ logTitle \}\}<\/h2>\s*<div[^>]*records-log-actions/)
   assert.doesNotMatch(source, /records-log-today|<input type="date"/)
   assert.doesNotMatch(css, /records-log-today/)
-  assert.match(source, /function openSeller\([\s\S]*?logRange\.value = todayBusinessDateRange\(\)/)
+  assert.match(source, /function openSeller\([\s\S]*?const today = todayBusinessDateRange\(\)[\s\S]*?logRange\.value = today/)
   for (const [boundary, label] of [['start', '开始日期'], ['end', '结束日期']]) {
     const picker = source.match(new RegExp(`<el-date-picker\\b[^>]*aria-label="${label}"[\\s\\S]*?/>`))?.[0] ?? ''
     assert.match(picker, /type="date"/)
@@ -39,8 +39,9 @@ test('date controls and download are together and leave extra space beside the c
     assert.ok(picker.includes(`:model-value="logRange.${boundary}"`))
     assert.ok(picker.includes(`@update:model-value="changeLogDate('${boundary}', $event)"`))
   }
-  assert.match(source, /sellerDetails\(selectedSeller\.value, logRange\.value\)/)
-  assert.match(source, /downloadRange\(activeSeller, logRange\)/)
+  assert.match(source, /limit: '10', offset: String\(offset\)/)
+  assert.match(source, /start: logRange\.value\.start, end: logRange\.value\.end/)
+  assert.match(source, /downloadRange\(activeSeller, logRange, 'dialog'\)/)
   assert.match(css, /\.records-log-calendar\.el-popper\{[^}]*--el-bg-color-overlay:rgba\(/)
   assert.match(css, /\.records-log-title\{[^}]*display:flex;[^}]*padding-right:16px/)
   assert.match(css, /@media\(max-width:720px\)\{\.records-log-title\{flex-direction:column/)

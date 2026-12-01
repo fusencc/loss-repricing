@@ -5,7 +5,7 @@ import { ElDatePicker } from 'element-plus'
 import { timeLabel } from './api'
 import { connectRecords } from './records-live'
 import { recordTone, recordDisplayStates, recordDepartments, initialRecordDepartment, sortedSellerSummaries,
-  todayBusinessDateRange, type BusinessDateRange, type RecordData, type SellerGroup, type SellerSummary, type RecordSummary, type RecordItem } from './records-model'
+  todayBusinessDateRange, type RecordStatusFilter, type BusinessDateRange, type RecordData, type SellerGroup, type SellerSummary, type RecordSummary, type RecordItem } from './records-model'
 import { formatDecimal } from './decimal-display'
 import { downloadSellerExcel } from './records-download'
 import SellerRecordLogs from './SellerRecordLogs.vue'
@@ -36,6 +36,13 @@ const error = ref('')
 const loading = computed(() => !data.value && !groups.value.length && !error.value)
 const refreshing = ref(false)
 const downloadError = ref('')
+const downloads = ref(new Set<string>())
+function downloadKey(seller: string, scope = 'today', dept = department.value) {
+  return JSON.stringify([dept, seller, scope])
+}
+function downloadBusy(seller: string, scope = 'today') {
+  return downloads.value.has(downloadKey(seller, scope))
+}
 const dialogOpen = ref(false)
 const logTitle = computed(() => `${activeSeller.value?.name ?? '销售员'}的提价日志`)
 const selectedSeller = ref<string | null>(null)
@@ -56,7 +63,15 @@ const activeSeller = computed(() => groups.value.find(group => group.id === sele
 const logRange = ref(todayBusinessDateRange())
 const logItems = shallowRef<RecordItem[]>([])
 const detailLoading = ref(false)
+const detailHasLoaded = ref(false)
 const detailError = ref('')
+const detailTotal = ref(0)
+const detailCounts = ref<RecordData['counts']>({})
+const detailMatchedTotal = ref(0)
+const detailNextOffset = ref<number | null>(null)
+const detailMoreLoading = ref(false)
+const detailStatus = ref<RecordStatusFilter>('全部')
+const detailKeyword = ref('')
 const details = new Map<string, { items: RecordItem[]; at: number }>()
 const detailPending = new Map<string, Promise<RecordItem[]>>()
 const departmentName = computed(() => departments.find(entry => entry.id === department.value)?.name ?? '部门提价记录')
@@ -93,7 +108,9 @@ function startLive() {
   disconnect = connectRecords<RecordSummary>(id, response => {
     // 旧连接或不属于该部门的消息不能写入显示和快照。
     if (current !== request || response.department !== id) return
-    details.clear()
+    for (const [key, cached] of details) {
+      if (new URLSearchParams(key).get('department') === id) cached.at = 0
+    }
     saveDirectory(response)
     snapshots.set(id, response)
     data.value = response
@@ -129,12 +146,15 @@ function changeDepartment(id: string) {
   startLive()
 }
 
+let openedBusinessDate = ''
 function openSeller(group: SellerGroup, event: MouseEvent) {
   const target = event.currentTarget as HTMLElement
   opener = target instanceof HTMLButtonElement ? target : target.querySelector<HTMLButtonElement>('.records-person-button')
   opener?.focus()
+  const today = todayBusinessDateRange()
+  if (selectedSeller.value !== group.id || openedBusinessDate !== today.start) logRange.value = today
+  openedBusinessDate = today.start
   selectedSeller.value = group.id
-  logRange.value = todayBusinessDateRange()
   downloadError.value = ''
   dialogOpen.value = true
 }
@@ -189,38 +209,79 @@ async function sellerDetails(id: string, range: BusinessDateRange, dept = depart
 }
 let detailRequest = 0
 let displayedDetailKey = ''
-async function loadDetails() {
+async function loadDetails(append = false) {
   const current = ++detailRequest
   if (!dialogOpen.value || !selectedSeller.value) return
-  const context = `${department.value}:${selectedSeller.value}:${logRange.value.start}:${logRange.value.end}`
-  detailLoading.value = true
+  const context = JSON.stringify([department.value, selectedSeller.value, logRange.value])
+  const offset = append ? detailNextOffset.value : 0
+  if (offset === null) return
+  if (append) detailMoreLoading.value = true
+  else detailLoading.value = true
   detailError.value = ''
-  if (displayedDetailKey !== context) logItems.value = []
+  if (displayedDetailKey !== context) {
+    detailHasLoaded.value = false
+    logItems.value = []
+    detailNextOffset.value = null
+    detailTotal.value = 0
+    detailCounts.value = {}
+    detailMatchedTotal.value = 0
+  }
+  const query = new URLSearchParams({ department: department.value, seller: selectedSeller.value,
+    start: logRange.value.start, end: logRange.value.end, limit: '10', offset: String(offset),
+    status: detailStatus.value, keyword: detailKeyword.value.trim() })
   try {
-    const items = await sellerDetails(selectedSeller.value, logRange.value)
+    const response = await fetch(`/api/records?${query}`)
+    if (!response.ok) throw new Error('日志读取失败')
+    const result: RecordData = await response.json()
     if (current === detailRequest) {
-      logItems.value = items
+      detailHasLoaded.value = true
+      logItems.value = append ? [...logItems.value, ...result.items] : result.items
+      detailTotal.value = result.total
+      detailCounts.value = result.display_counts ?? result.counts
+      detailMatchedTotal.value = result.matched_total ?? result.total
+      detailNextOffset.value = result.next_offset ?? null
       displayedDetailKey = context
     }
   } catch {
     if (current === detailRequest) detailError.value = '日志读取未成功，请重新选择日期或打开销售员重试。'
   } finally {
-    if (current === detailRequest) detailLoading.value = false
+    if (current === detailRequest) {
+      detailLoading.value = false
+      detailMoreLoading.value = false
+    }
   }
 }
-watch([dialogOpen, selectedSeller, logRange], () => { void loadDetails() })
+function filterDetails(status: RecordStatusFilter, keyword: string) {
+  detailStatus.value = status
+  detailKeyword.value = keyword
+}
+watch([dialogOpen, selectedSeller, logRange, detailStatus, detailKeyword], (values, previous) => {
+  const scopeChanged = values.slice(0, 3).some((value, index) => value !== previous[index])
+  if (scopeChanged && (detailStatus.value !== '全部' || detailKeyword.value)) {
+    detailStatus.value = '全部'
+    detailKeyword.value = ''
+    return
+  }
+  void loadDetails()
+})
 
 async function downloadTodaySeller(group: SellerGroup) {
   updateToday()
   await downloadRange(group, todayRange.value)
 }
-async function downloadRange(group: Pick<SellerGroup, 'id' | 'name'>, range: BusinessDateRange) {
+async function downloadRange(group: Pick<SellerGroup, 'id' | 'name'>, range: BusinessDateRange, scope = 'today') {
+  const dept = department.value
+  const key = downloadKey(group.id, scope, dept)
+  if (downloads.value.has(key)) return
+  downloads.value.add(key)
   downloadError.value = ''
   const name = departmentName.value
   try {
-    const items = await sellerDetails(group.id, range)
+    const items = await sellerDetails(group.id, range, dept)
     await downloadSellerExcel({ name: group.name, items }, name, range)
-  } catch { downloadError.value = 'Excel 下载未成功，请重试。' }
+  } catch {
+    if (department.value === dept) downloadError.value = 'Excel 下载未成功，请重试。'
+  } finally { downloads.value.delete(key) }
 }
 
 function restoreFocus() {
@@ -296,13 +357,13 @@ onUnmounted(() => {
             </template>
             <td v-else class="records-no-priced" colspan="5">暂无已提价记录</td>
             <td class="records-progress-cell"><div class="records-status-list"><template v-for="state in states" :key="state"><span v-if="group.counts[state]" class="records-status" :class="recordTone(state)"><i></i>{{ state }} {{ group.counts[state] }}</span></template><span v-if="!states.some(state => group.counts[state])" class="records-status neutral">当天无记录</span></div></td>
-            <td class="records-time-cell"><div class="records-row-end"><time v-if="group.latestPriced?.display_time" :datetime="group.latestPriced.display_time">{{ timeLabel(group.latestPriced.display_time) }}</time><span v-else>—</span><button type="button" class="records-download" title="下载当日Excel" aria-label="下载当日Excel" @click.stop="downloadTodaySeller(group)"><Download aria-hidden="true" /></button></div></td>
+            <td class="records-time-cell"><div class="records-row-end"><time v-if="group.latestPriced?.display_time" :datetime="group.latestPriced.display_time">{{ timeLabel(group.latestPriced.display_time) }}</time><span v-else>—</span><button type="button" class="records-download" title="下载当日Excel" aria-label="下载当日Excel" :disabled="downloadBusy(group.id)" :aria-busy="downloadBusy(group.id)" @click.stop="downloadTodaySeller(group)"><span v-if="downloadBusy(group.id)" class="records-loading-ring" aria-hidden="true"></span><Download v-else aria-hidden="true" /></button></div></td>
           </tr></tbody>
         </table>
       </section>
     </main>
 
-    <el-dialog v-model="dialogOpen" class="records-dialog" modal-class="records-overlay" :title="logTitle" width="min(1120px, calc(100vw - 32px))" align-center append-to-body destroy-on-close @closed="restoreFocus">
+    <el-dialog v-model="dialogOpen" class="records-dialog" modal-class="records-overlay" :title="logTitle" width="min(1120px, calc(100vw - 32px))" align-center append-to-body @closed="restoreFocus">
       <template #header="{ titleId, titleClass }">
         <div class="records-log-title">
           <h2 :id="titleId" :class="titleClass">{{ logTitle }}</h2>
@@ -320,20 +381,23 @@ onUnmounted(() => {
                 @update:model-value="changeLogDate('end', $event)" />
             </div>
             <button type="button" class="records-download records-log-download" title="下载所选日期的 Excel" aria-label="下载所选日期的 Excel"
-              :disabled="detailLoading" @click="downloadRange(activeSeller, logRange)"><Download aria-hidden="true" /></button>
+              :disabled="downloadBusy(activeSeller.id, 'dialog')" :aria-busy="downloadBusy(activeSeller.id, 'dialog')" @click="downloadRange(activeSeller, logRange, 'dialog')"><span v-if="downloadBusy(activeSeller.id, 'dialog')" class="records-loading-ring" aria-hidden="true"></span><Download v-else aria-hidden="true" /></button>
           </div>
         </div>
         <p v-if="downloadError" class="records-error" role="alert">{{ downloadError }}</p>
       </template>
       <div class="records-detail-stage" :aria-busy="detailLoading">
-        <div v-if="detailLoading && !logItems.length" class="records-detail-placeholder" role="status">
+        <div v-if="detailLoading && !detailHasLoaded" class="records-detail-placeholder" role="status">
           <p class="records-loading-status records-detail-loading"><span class="records-loading-ring" aria-hidden="true"></span>正在读取日志…</p>
           <div v-for="row in 3" :key="row" class="records-detail-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
         </div>
         <span v-else-if="detailLoading" class="records-detail-updating records-loading-status" role="status"><span class="records-loading-ring" aria-hidden="true"></span>更新中…</span>
         <p v-if="detailError" class="records-error" role="alert">{{ detailError }}</p>
         <Transition name="records-detail-reveal">
-          <SellerRecordLogs v-if="activeSeller" v-show="(!detailLoading || logItems.length !== 0) && !detailError" :key="activeSeller.id" :items="logItems"
+          <SellerRecordLogs v-if="activeSeller" v-show="(!detailLoading || detailHasLoaded) && !detailError" :key="activeSeller.id" :items="logItems"
+            :total="detailTotal" :counts="detailCounts" :matched-total="detailMatchedTotal"
+            :status="detailStatus" :keyword="detailKeyword" :has-more="detailNextOffset !== null"
+            :loading-more="detailMoreLoading || detailLoading" @filter="filterDetails" @more="loadDetails(true)"
             :empty-message="logRange.start === logRange.end ? '当天无记录。' : '所选日期范围内没有记录。'" />
         </Transition>
       </div>

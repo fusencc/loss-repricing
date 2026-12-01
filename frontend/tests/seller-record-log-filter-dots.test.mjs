@@ -46,7 +46,7 @@ test('all three display status filters have decorative tone dots before their un
 test('filter dots reuse existing status palette while native buttons and filtering handlers stay intact', async () => {
   const source = await readFile(new URL('../src/SellerRecordLogs.vue', import.meta.url), 'utf8')
   const css = await readFile(new URL('../src/records.css', import.meta.url), 'utf8')
-  assert.match(source, /@click="statusFilter = state"/)
+  assert.match(source, /@click="emit\('filter', state, keyword\)"/)
   assert.match(source, /filterRecordItems\(props\.items, statusFilter\.value, keyword\.value\)/)
   assert.match(source, /:class="recordTone\(state\)" aria-hidden="true"/)
   assert.match(css, /\.records-log-filter-dot\{[^}]*width:5px;height:5px;[^}]*border-radius:50%;background:currentColor;[^}]*color:var\(--r-muted\)/)
