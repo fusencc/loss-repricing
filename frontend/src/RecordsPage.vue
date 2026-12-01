@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Download, Search } from '@element-plus/icons-vue'
 import { ElDatePicker } from 'element-plus'
 import { timeLabel } from './api'
 import { connectRecords } from './records-live'
-import { groupBySeller, recordTone, countRecordStatuses, recordDisplayStates, recordDepartments, initialRecordDepartment,
-  filterRecordBusinessDates, todayBusinessDateRange, type BusinessDateRange, type RecordData, type SellerGroup } from './records-model'
+import { recordTone, recordDisplayStates, recordDepartments, initialRecordDepartment, sortedSellerSummaries,
+  todayBusinessDateRange, type BusinessDateRange, type RecordData, type SellerGroup, type SellerSummary, type RecordSummary, type RecordItem } from './records-model'
 import { formatDecimal } from './decimal-display'
 import { downloadSellerExcel } from './records-download'
 import SellerRecordLogs from './SellerRecordLogs.vue'
@@ -22,10 +22,18 @@ try {
 } catch { /* 浏览器禁用本地存储时仍可正常查看。 */ }
 const department = ref(initialRecordDepartment(requestedDepartment, savedDepartment))
 const departments = recordDepartments
-const snapshots = new Map<string, RecordData>()
-const data = shallowRef<RecordData | null>(null)
+const snapshots = new Map<string, RecordSummary>()
+const directoryKey = 'loss-repricing:records-directory'
+const directories = new Map<string, SellerSummary[]>()
+try {
+  for (const [id, sellers] of Object.entries(JSON.parse(localStorage.getItem(directoryKey) ?? '{}'))) {
+    directories.set(id, sellers as SellerSummary[])
+  }
+} catch { /* 目录缓存不可用时重新读取。 */ }
+const directoryRevision = ref(0)
+const data = shallowRef<RecordSummary | null>(null)
 const error = ref('')
-const loading = computed(() => !data.value && !error.value)
+const loading = computed(() => !data.value && !groups.value.length && !error.value)
 const refreshing = ref(false)
 const downloadError = ref('')
 const dialogOpen = ref(false)
@@ -34,9 +42,11 @@ const selectedSeller = ref<string | null>(null)
 const sellerQuery = ref('')
 const searchInput = ref<HTMLInputElement | null>(null)
 const todayRange = ref(todayBusinessDateRange())
-const todayItems = computed(() => filterRecordBusinessDates(data.value?.items ?? [], todayRange.value))
-const groups = computed(() => groupBySeller(data.value?.items ?? [], todayRange.value))
-const counts = computed(() => countRecordStatuses(todayItems.value))
+const groups = computed(() => {
+  void directoryRevision.value
+  return sortedSellerSummaries(data.value?.sellers ?? directories.get(department.value) ?? [])
+})
+const counts = computed(() => data.value?.counts ?? { 已提价: 0, 待处理: 0, 不调价: 0 })
 // 仅筛选当前部门已读取的姓名；保留完整人员记录，不改变部门汇总或下载内容。
 const visibleGroups = computed(() => {
   const query = sellerQuery.value.trim().toLocaleLowerCase()
@@ -44,9 +54,13 @@ const visibleGroups = computed(() => {
 })
 const activeSeller = computed(() => groups.value.find(group => group.id === selectedSeller.value))
 const logRange = ref(todayBusinessDateRange())
-const logItems = computed(() => filterRecordBusinessDates(activeSeller.value?.items ?? [], logRange.value))
+const logItems = shallowRef<RecordItem[]>([])
+const detailLoading = ref(false)
+const detailError = ref('')
+const details = new Map<string, { items: RecordItem[]; at: number }>()
+const detailPending = new Map<string, Promise<RecordItem[]>>()
 const departmentName = computed(() => departments.find(entry => entry.id === department.value)?.name ?? '部门提价记录')
-const sellerCount = computed(() => groupBySeller(todayItems.value).filter(group => group.assigned).length)
+const sellerCount = computed(() => data.value?.today_sellers ?? 0)
 const states = recordDisplayStates
 let dayTimer: ReturnType<typeof setInterval> | undefined
 let disconnect: (() => void) | undefined
@@ -72,12 +86,19 @@ function startLive() {
   const current = request
   const id = department.value
   error.value = ''
-  refreshing.value = data.value !== null
-  disconnect = connectRecords<RecordData>(id, response => {
+  refreshing.value = true
+  if (!snapshots.has(id)) void fetch(`/api/records/summary?${new URLSearchParams({ department: id, view: 'directory' })}`)
+    .then(response => { if (!response.ok) throw new Error(); return response.json() })
+    .then((response: RecordSummary) => saveDirectory(response)).catch(() => { /* 摘要连接仍会更新目录。 */ })
+  disconnect = connectRecords<RecordSummary>(id, response => {
     // 旧连接或不属于该部门的消息不能写入显示和快照。
     if (current !== request || response.department !== id) return
+    details.clear()
+    saveDirectory(response)
     snapshots.set(id, response)
     data.value = response
+    if (dialogOpen.value) void loadDetails()
+    void prefetchDepartments(id)
     refreshing.value = false
     error.value = ''
     if (dialogOpen.value && !activeSeller.value) dialogOpen.value = false
@@ -126,13 +147,75 @@ function changeLogDate(boundary: keyof BusinessDateRange, value: string) {
   downloadError.value = ''
 }
 
-async function downloadSeller(group: Pick<SellerGroup, 'name' | 'items'>, range?: BusinessDateRange) {
-  downloadError.value = ''
+function saveDirectory(response: RecordSummary) {
+  directories.set(response.department, response.sellers.map(group => ({ ...group, items: [], latestPriced: null })))
+  directoryRevision.value++
+  try { localStorage.setItem(directoryKey, JSON.stringify(Object.fromEntries(directories))) } catch { /* 仅影响下次首屏。 */ }
+}
+let prefetching = false
+async function prefetchDepartments(current: string) {
+  if (prefetching) return
+  prefetching = true
   try {
-    await downloadSellerExcel(group, departmentName.value, range)
+    for (const entry of departments) {
+      if (entry.id === current || snapshots.has(entry.id) || document.visibilityState !== 'visible') continue
+      // 当前部门已经可见后，串行预取小摘要；不建立后台 SSE，也不读取历史详情。
+      await new Promise(resolve => setTimeout(resolve, 300))
+      const response = await fetch(`/api/records/summary?${new URLSearchParams({ department: entry.id })}`)
+      if (!response.ok) continue
+      const summary: RecordSummary = await response.json()
+      snapshots.set(entry.id, summary)
+      saveDirectory(summary)
+    }
+  } catch { /* 预取失败不影响当前部门。 */ }
+  finally { prefetching = false }
+}
+async function sellerDetails(id: string, range: BusinessDateRange, dept = department.value) {
+  const query = new URLSearchParams({ department: dept, seller: id, start: range.start, end: range.end })
+  const key = query.toString()
+  const cached = details.get(key)
+  if (cached && Date.now() - cached.at < 5_000) return cached.items
+  const pending = detailPending.get(key)
+  if (pending) return pending
+  const job = (async () => {
+    const response = await fetch(`/api/records?${query}`)
+    if (!response.ok) throw new Error('日志读取失败')
+    const result: RecordData = await response.json()
+    details.set(key, { items: result.items, at: Date.now() })
+    return result.items
+  })()
+  detailPending.set(key, job)
+  try { return await job } finally { detailPending.delete(key) }
+}
+let detailRequest = 0
+async function loadDetails() {
+  const current = ++detailRequest
+  if (!dialogOpen.value || !selectedSeller.value) return
+  detailLoading.value = true
+  detailError.value = ''
+  logItems.value = []
+  try {
+    const items = await sellerDetails(selectedSeller.value, logRange.value)
+    if (current === detailRequest) logItems.value = items
   } catch {
-    downloadError.value = 'Excel 下载未成功，请重试。'
+    if (current === detailRequest) detailError.value = '日志读取未成功，请重新选择日期或打开销售员重试。'
+  } finally {
+    if (current === detailRequest) detailLoading.value = false
   }
+}
+watch([dialogOpen, selectedSeller, logRange], () => { void loadDetails() })
+
+async function downloadTodaySeller(group: SellerGroup) {
+  updateToday()
+  await downloadRange(group, todayRange.value)
+}
+async function downloadRange(group: Pick<SellerGroup, 'id' | 'name'>, range: BusinessDateRange) {
+  downloadError.value = ''
+  const name = departmentName.value
+  try {
+    const items = await sellerDetails(group.id, range)
+    await downloadSellerExcel({ name: group.name, items }, name, range)
+  } catch { downloadError.value = 'Excel 下载未成功，请重试。' }
 }
 
 function restoreFocus() {
@@ -168,8 +251,9 @@ onUnmounted(() => {
       <div class="records-overview" aria-live="polite">
         <div>
           <strong>{{ departmentName }}</strong>
-          <span v-if="data">今日 {{ sellerCount }} 位销售员，共 {{ todayItems.length }} 条记录<span v-if="todayItems.some(item => item.seller.id === null)">，含待分配记录</span></span>
-          <span v-if="refreshing" class="records-refreshing">正在更新，当前显示上次读取的结果</span>
+          <span v-if="data">今日 {{ sellerCount }} 位销售员，共 {{ data.today_total }} 条记录<span v-if="data.unassigned_today">，含待分配记录</span></span>
+          <span v-if="refreshing" class="records-refreshing">更新中…</span>
+          <span v-if="data?.updated_at" class="records-refreshing">最近记录更新 {{ timeLabel(data.updated_at) }}</span>
         </div>
         <div v-if="data" class="records-counts"><span v-for="state in states" :key="state"><i :class="recordTone(state)"></i>{{ state === '不调价' ? '不调价' : state }} <b>{{ counts[state] }}</b></span><span class="records-activity-placeholder"><i class="neutral"></i>活动中</span></div>
       </div>
@@ -188,7 +272,7 @@ onUnmounted(() => {
           </div>
         </div>
         <div v-if="loading" class="records-empty records-loading" role="status"><h3>正在读取部门日志</h3><p>记录读取后会在这里完整展示。</p></div>
-        <div v-else-if="!data || !groups.length" class="records-empty motion-reveal"><h3>{{ data ? '暂无提价记录' : '记录暂未加载' }}</h3><p>{{ data ? '部门产生提价处理记录后，会按销售员展示在这里。' : '恢复连接后会自动重试。' }}</p></div>
+        <div v-else-if="!groups.length" class="records-empty motion-reveal"><h3>{{ data ? '暂无提价记录' : '记录暂未加载' }}</h3><p>{{ data ? '部门产生提价处理记录后，会按销售员展示在这里。' : '恢复连接后会自动重试。' }}</p></div>
         <div v-else-if="!visibleGroups.length" class="records-empty" role="status">
           <h3>未找到销售员</h3><p>请换一个姓名关键词。</p>
         </div>
@@ -196,7 +280,7 @@ onUnmounted(() => {
           <caption class="records-sr">{{ departmentName }}全部销售员提价记录，点击姓名查看本人详细日志</caption>
           <thead><tr><th scope="col">销售员 / 全部记录</th><th scope="col">最近已提价商品 / SKU</th><th scope="col">店铺 / 站点</th><th scope="col" title="算价选中的订单修正一次毛利，按原币展示">修正一次毛利</th><th scope="col">最近营销价变动</th><th scope="col">上传价</th><th scope="col">今日处理状态</th><th scope="col">最近更新</th></tr></thead>
           <tbody><tr v-for="(group, index) in visibleGroups" :key="group.id" class="records-person-row" :data-seller="group.id" @click="openSeller(group, $event)">
-            <td class="records-person-cell"><button class="records-person-button" :aria-label="`查看${group.name}的全部${group.items.length}条提价日志`" aria-haspopup="dialog" @click.stop="openSeller(group, $event)"><span class="records-avatar" :class="`tone-${index % 4}`" aria-hidden="true">{{ group.assigned ? group.name.slice(-1) : '?' }}</span><span><strong>{{ group.name }}</strong><small>共计{{ group.items.length }}条</small></span></button></td>
+            <td class="records-person-cell"><button class="records-person-button" :aria-label="`查看${group.name}的全部${group.total}条提价日志`" aria-haspopup="dialog" @click.stop="openSeller(group, $event)"><span class="records-avatar" :class="`tone-${index % 4}`" aria-hidden="true">{{ group.assigned ? group.name.slice(-1) : '?' }}</span><span><strong>{{ group.name }}</strong><small>共计{{ group.total }}条</small></span></button></td>
             <template v-if="group.latestPriced">
               <td class="records-product-cell"><strong>{{ group.latestPriced.key.sku || 'SKU 未记录' }}</strong><small>商品 {{ group.latestPriced.key.product_id || group.latestPriced.key.item_id || '未记录' }}</small></td>
               <td class="records-shop-cell"><strong>{{ group.latestPriced.shop_name || group.latestPriced.key.shop_id || '店铺未记录' }}</strong><small>{{ group.latestPriced.key.site }} / {{ group.latestPriced.key.platform }}</small></td>
@@ -207,7 +291,7 @@ onUnmounted(() => {
             </template>
             <td v-else class="records-no-priced" colspan="5">暂无已提价记录</td>
             <td class="records-progress-cell"><div class="records-status-list"><template v-for="state in states" :key="state"><span v-if="group.counts[state]" class="records-status" :class="recordTone(state)"><i></i>{{ state }} {{ group.counts[state] }}</span></template><span v-if="!states.some(state => group.counts[state])" class="records-status neutral">当天无记录</span></div></td>
-            <td class="records-time-cell"><div class="records-row-end"><time v-if="group.latestPriced?.display_time" :datetime="group.latestPriced.display_time">{{ timeLabel(group.latestPriced.display_time) }}</time><span v-else>—</span><button type="button" class="records-download" title="下载Excel" aria-label="下载Excel" @click.stop="downloadSeller(group)"><Download aria-hidden="true" /></button></div></td>
+            <td class="records-time-cell"><div class="records-row-end"><time v-if="group.latestPriced?.display_time" :datetime="group.latestPriced.display_time">{{ timeLabel(group.latestPriced.display_time) }}</time><span v-else>—</span><button type="button" class="records-download" title="下载当日Excel" aria-label="下载当日Excel" @click.stop="downloadTodaySeller(group)"><Download aria-hidden="true" /></button></div></td>
           </tr></tbody>
         </table>
       </section>
@@ -231,12 +315,14 @@ onUnmounted(() => {
                 @update:model-value="changeLogDate('end', $event)" />
             </div>
             <button type="button" class="records-download records-log-download" title="下载所选日期的 Excel" aria-label="下载所选日期的 Excel"
-              :disabled="!logItems.length" @click="downloadSeller({ name: activeSeller.name, items: logItems }, logRange)"><Download aria-hidden="true" /></button>
+              :disabled="detailLoading" @click="downloadRange(activeSeller, logRange)"><Download aria-hidden="true" /></button>
           </div>
         </div>
         <p v-if="downloadError" class="records-error" role="alert">{{ downloadError }}</p>
       </template>
-      <SellerRecordLogs v-if="activeSeller" :key="activeSeller.id" :items="logItems"
+      <p v-if="detailLoading" role="status">正在读取所选日期日志…</p>
+      <p v-if="detailError" class="records-error" role="alert">{{ detailError }}</p>
+      <SellerRecordLogs v-if="activeSeller" v-show="!detailLoading && !detailError" :key="activeSeller.id" :items="logItems"
         :empty-message="logRange.start === logRange.end ? '当天无记录。' : '所选日期范围内没有记录。'" />
     </el-dialog>
   </div>

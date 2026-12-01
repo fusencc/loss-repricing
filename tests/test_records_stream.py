@@ -16,12 +16,13 @@ class Connected:
 
 def test_stream_emits_committed_upload_and_verification_before_batch_finishes(client, monkeypatch):
     monkeypatch.setattr('app.services.records_stream.POLL_SECONDS', 0)
+    monkeypatch.setattr('app.services.records_stream.CACHE_SECONDS', 0)
     factory = client.app.state.factory
     department = 'department:Tiktok一部'
 
     async def check():
-        initial = records_payload(factory, department)
-        stream = record_events(Connected(), lambda: records_payload(factory, department), initial)
+        initial = records_payload(factory, department, view='detail')
+        stream = record_events(Connected(), lambda: records_payload(factory, department, view='detail'), initial)
         try:
             assert await anext(stream) == f'data: {initial}\n\n'
             assert await anext(stream) == ': keepalive\n\n'
@@ -51,7 +52,7 @@ def test_stream_emits_committed_upload_and_verification_before_batch_finishes(cl
             with factory() as session:
                 assert session.get(Batch, 'b0').status == 'running'
             # 重连不依赖丢失事件，首帧直接是最新已保存状态。
-            reconnected = record_events(Connected(), lambda: records_payload(factory, department), records_payload(factory, department))
+            reconnected = record_events(Connected(), lambda: records_payload(factory, department, view='detail'), records_payload(factory, department, view='detail'))
             try:
                 assert json.loads((await anext(reconnected)).removeprefix('data: ')) == verified
             finally:
@@ -64,12 +65,12 @@ def test_stream_emits_committed_upload_and_verification_before_batch_finishes(cl
 def test_stream_ignores_uncommitted_data_and_keeps_department_scope(client):
     factory = client.app.state.factory
     department = 'department:Tiktok一部'
-    initial = records_payload(factory, department)
+    initial = records_payload(factory, department, view='detail')
     with factory() as session:
         item = session.get(Item, 'i0')
         item.reason = '尚未提交，禁止展示'
         session.flush()
-        assert records_payload(factory, department) == initial
+        assert records_payload(factory, department, view='detail') == initial
         session.rollback()
     payload = json.loads(initial)
     assert {row['id'] for row in payload['items']} == {'i0', 'i3'}
@@ -86,7 +87,7 @@ def test_stream_route_headers_and_invalid_department(client, monkeypatch):
     assert response.headers['content-type'].startswith('text/event-stream')
     assert response.headers['x-accel-buffering'] == 'no'
     assert response.headers['cache-control'] == 'no-store'
-    assert json.loads(response.text.removeprefix('data: ')) == client.get('/api/records').json()
+    assert json.loads(response.text.removeprefix('data: ')) == client.get('/api/records/summary', params={'department': 'department:Tiktok一部'}).json()
     assert client.get('/api/records/stream', params={'department': '不存在'}).status_code == 404
 
 
@@ -127,13 +128,15 @@ def test_real_http_stream_delivers_changes_without_waiting_for_connection_close(
                 return json.loads(next(line[6:] for line in lines if line.startswith('data: ')))
 
             initial = snapshot()
-            assert next(row for row in initial['items'] if row['id'] == 'i0')['status'] == '待处理'
+            assert initial['total'] == 2
+            assert initial['sellers']
+            assert 'items' not in initial
             with client.app.state.factory.begin() as session:
                 item = session.get(Item, 'i0')
                 item.status, item.phase = '待核验', 'accepted'
                 item.updated_at = '2026-11-24T13:50:00+00:00'
             updated = snapshot()
-            assert next(row for row in updated['items'] if row['id'] == 'i0')['status'] == '待核验'
+            assert updated['updated_at'] == '2026-11-24T13:50:00+00:00'
     finally:
         server.should_exit = True
         thread.join(timeout=10)
@@ -171,7 +174,7 @@ def test_standalone_live_stream_matches_poll_projection_and_display_bindings(cli
         response = standalone.get('/api/records/stream', params=department)
         assert response.status_code == 200
         assert response.headers['x-accel-buffering'] == 'no'
-        assert json.loads(response.text.removeprefix('data: ')) == polled.json()
+        assert json.loads(response.text.removeprefix('data: ')) == standalone.get('/api/records/summary', params=department).json()
         assert standalone.get('/api/records/stream', params={'department': '不存在'}).status_code == 404
         with client.app.state.factory.begin() as session:
             batch = session.get(Batch, 'b0')
@@ -187,4 +190,4 @@ def test_standalone_live_stream_matches_poll_projection_and_display_bindings(cli
         updated = standalone.get('/api/records', params=department).json()
         assert updated['items'][0]['seller'] == {'id': 'erp:桂露', 'name': '桂露'}
         stream = standalone.get('/api/records/stream', params=department)
-        assert json.loads(stream.text.removeprefix('data: ')) == updated
+        assert json.loads(stream.text.removeprefix('data: ')) == standalone.get('/api/records/summary', params=department).json()

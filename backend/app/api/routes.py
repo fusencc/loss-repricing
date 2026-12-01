@@ -215,19 +215,30 @@ def batch_source_issues(batch_id: str, request: Request,
 
 @router.get("/records/stream")
 async def records_stream(request: Request, department: str | None = Query(None, max_length=200)):
-    """与免登录日志相同的只读范围；数据库提交后约一秒内推送，不执行改价。"""
+    """与免登录日志相同的只读范围；推送合并缓存后的人员摘要，不执行改价。"""
     from app.services.records_stream import records_payload, stream_response
     factory = request.app.state.factory
     return await stream_response(request, lambda: records_payload(factory, department, runtime_dir=request.app.state.config.runtime_dir))
 
 
+@router.get('/records/summary')
+def records_summary(request: Request, department: str | None = None, view: str = 'summary'):
+    from fastapi.responses import Response
+    from app.services.records_stream import records_payload
+    return Response(records_payload(request.app.state.factory, department,
+        runtime_dir=request.app.state.config.runtime_dir,
+        view='directory' if view == 'directory' else 'summary'), media_type='application/json')
+
+
 @router.get("/records")
-def records(request: Request, department: str | None = Query(None, max_length=200)):
+def records(request: Request, department: str | None = Query(None, max_length=200),
+            seller: str | None = None, start: str | None = None, end: str | None = None):
     """免登录部门日志，仅投影保存数据；管理接口保持独立认证。"""
     from app.services.records import department_records
     with request.app.state.factory() as session:
         try:
-            return department_records(session, department, runtime_dir=request.app.state.config.runtime_dir)
+            return department_records(session, department, runtime_dir=request.app.state.config.runtime_dir,
+                                      seller=seller, start=start, end=end)
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from None
 

@@ -64,6 +64,18 @@ function emptyRecordStatusCounts(): Record<RecordDisplayState, number> {
   return { '已提价': 0, '待处理': 0, '不调价': 0 }
 }
 
+export interface SellerSummary extends SellerGroup { total: number }
+export interface RecordSummary {
+  department: string; sellers: SellerSummary[]; today_total: number; today_sellers: number
+  counts: Record<RecordDisplayState, number>; unassigned_today: boolean; business_date: string; updated_at: string
+}
+
+export function sortedSellerSummaries(sellers: SellerSummary[]): SellerSummary[] {
+  return [...sellers].sort((a, b) => Number(b.assigned) - Number(a.assigned)
+    || sellerNameOrder.compare([...a.name][0] ?? '', [...b.name][0] ?? '')
+    || sellerNameOrder.compare(a.name, b.name) || a.id.localeCompare(b.id))
+}
+
 export interface SellerGroup {
   id: string; name: string; assigned: boolean; items: RecordItem[]; latestPriced: RecordItem | null
   counts: Record<RecordDisplayState, number>

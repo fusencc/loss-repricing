@@ -354,7 +354,8 @@ def combine_pricing_process(items):
     return [i for i in items if i['id'] not in hidden]
 
 
-def department_records(session, department=None, *, mode=None, runtime_dir=None):
+def department_records(session, department=None, *, mode=None, runtime_dir=None,
+                       view='detail', seller=None, start=None, end=None, bindings=()):
     """全部已保存批次，不按 SKU 去重，不截断；未知部门有独立选项。"""
     # A batch snapshot can contain thousands of products. Read its display fields
     # once per batch instead of decoding the whole snapshot once per item.
@@ -396,13 +397,71 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None)
         raise ValueError('所选部门不存在或已没有记录，请重新打开页面选择部门')
     selected = department if department is not None else departments[0]['id'] if departments else None
     selected_rows = [row for row in rows if ('department:' + row[2] if row[2] is not None else 'unassigned') == selected]
+    ownerships = {row.scope_key: row for row in session.scalars(select(Ownership))}
+    names = dict(session.execute(select(UserAccount.id, UserAccount.display_name)).all())
+    # 统计和过程合并只读取归属、状态及方案键；完整金额证据只为首页最新成功行或所选详情读取。
+    light_query = (select(Item.id, Item.batch_id, Item.key, Item.status, Item.reason,
+        Item.updated_at, Item.decision['trace']['erp_department'].label('erp_department'),
+        *(Item.decision[k].label(k) for k in ('current_actual', 'target_actual', 'upload_price', 'reason_code')),
+        Execution.state, Execution.response['status'].label('submit_status'),
+        Execution.evidence['row_status'].label('row_status'),
+        Execution.request['key'].label('request_key'),
+        *(Execution.request[k].label('request_' + k) for k in ('current_actual', 'target_actual', 'upload_price')))
+        .outerjoin(Execution, Execution.item_id == Item.id))
+    lightweight = {}
+    selected_ids = {row[0] for row in selected_rows}
+    for row in session.execute(light_query):
+        if row.id not in selected_ids:
+            continue
+        batch = batches[row.batch_id]
+        decision = {k: row._mapping[k] for k in ('current_actual', 'target_actual', 'upload_price', 'reason_code')}
+        scope = SimpleNamespace(key=row.key, decision=decision | {'trace': {'erp_department': row.erp_department}},
+                                status=row.status, reason=row.reason)
+        owner = record_seller(scope, batch, ownerships, names)
+        if not (owner['id'] or '').startswith('erp:'):
+            owner = next((b['seller'] for b in bindings if b['key'] == row.key), owner)
+        execution = (SimpleNamespace(state=row.state, response={'status': row.submit_status},
+                       evidence={'row_status': row.row_status}) if row.state else None)
+        status, reason = upload_outcome(scope, execution)
+        if row.request_key and all(row.request_key.get(k) == row.key.get(k) for k in KEY_FIELDS):
+            decision = {k: row._mapping['request_' + k] for k in ('current_actual', 'target_actual', 'upload_price')}
+        lightweight[row.id] = {'id': row.id, 'key': row.key, 'seller': owner, 'business_date': batch.business_date,
+            'mode': batch.mode, 'status': status, 'reason': reason, 'updated_at': row.updated_at,
+            'decision': decision, 'execution': {'state': row.state, 'submit_status': row.submit_status,
+                'row_status': row.row_status} if execution else None}
+    merged = combine_pricing_process([lightweight[ident] for ident, _, _ in selected_rows if ident in lightweight])
+    today = datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
+    def display_status(record):
+        execution = record.get('execution') or {}
+        if execution.get('state') in {'failed', 'unknown', 'submitting'} or execution.get('row_status') == 'rejected' or execution.get('submit_status') == 'rejected':
+            return '待处理'
+        if record['status'] == '已提价' or execution.get('state') in {'accepted', 'uploaded', 'verified'} or execution.get('submit_status') == 'accepted':
+            return '已提价'
+        return '不调价' if record['status'] == '不调价' else '待处理'
+    sellers = {}
+    for record in merged:
+        owner = record['seller']
+        ident = 'seller:' + owner['id'] if owner['id'] is not None else 'unassigned'
+        group = sellers.setdefault(ident, {'id': ident, 'name': owner['name'], 'assigned': owner['id'] is not None,
+            'total': 0, 'counts': {'已提价': 0, '待处理': 0, '不调价': 0}, 'latestPriced': None})
+        group['total'] += 1
+        status = display_status(record)
+        if record['business_date'] == today:
+            group['counts'][status] += 1
+        if status == '已提价' and group['latestPriced'] is None:
+            group['latestPriced'] = record['id']
+    if view in {'summary', 'directory'}:
+        wanted = {g['latestPriced'] for g in sellers.values()} if view == 'summary' else set()
+    else:
+        wanted = {r['id'] for r in merged if
+            (seller is None or ('seller:' + r['seller']['id'] if r['seller']['id'] is not None else 'unassigned') == seller)
+            and (start is None or r['business_date'] >= start) and (end is None or r['business_date'] <= end)}
+    selected_rows = [row for row in selected_rows if row[0] in wanted]
     details = {}
     for offset in range(0, len(selected_rows), 500):
         ids = [row[0] for row in selected_rows[offset:offset + 500]]
         details.update((item.id, item) for item in session.scalars(select(Item).where(Item.id.in_(ids))))
     chosen = [(details[ident], batch, dept) for ident, batch, dept in selected_rows if ident in details]
-    ownerships = {row.scope_key: row for row in session.scalars(select(Ownership))}
-    names = dict(session.execute(select(UserAccount.id, UserAccount.display_name)).all())
     @lru_cache(maxsize=None)
     def capture_time(batch_id):
         batch = batches[batch_id]
@@ -433,12 +492,25 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None)
             select(Execution).where(Execution.item_id.in_(ids))))
     for item, batch, dept in chosen:
         execution = executions.get(item.id)
-        record = public_record(item, batch, execution, dept, record_seller(item, batch, ownerships, names))
+        record = public_record(item, batch, execution, dept, lightweight[item.id]['seller'])
+        if lightweight[item.id].get('process'):
+            record['process'] = lightweight[item.id]['process']
         # 名单保护记录仅关联其本人同部门采集归档的 queried_at；不使用入库时间冒充采集时间。
         if record['display_time'] is None and item.status == '不调价':
             record['display_time'] = capture_time(batch.id)
         projected.append(record)
-    items = combine_pricing_process(projected)
+    items = projected
+    if view in {'summary', 'directory'}:
+        full = {item['id']: item for item in items}
+        for group in sellers.values():
+            group['latestPriced'] = full.get(group['latestPriced'])
+        today_records = [r for r in merged if r['business_date'] == today]
+        return {'department': selected, 'departments': departments, 'sellers': list(sellers.values()),
+            'total': len(merged), 'today_total': len(today_records),
+            'today_sellers': len({r['seller']['id'] for r in today_records if r['seller']['id'] is not None}),
+            'counts': dict.fromkeys(('已提价', '待处理', '不调价'), 0) | dict(Counter(display_status(r) for r in today_records)),
+            'unassigned_today': any(r['seller']['id'] is None for r in today_records),
+            'business_date': today, 'updated_at': max((r['updated_at'] for r in merged), default=None)}
     for entry in departments:
         if entry['id'] == selected:
             entry['total'] = len(items)

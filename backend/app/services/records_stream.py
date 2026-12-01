@@ -9,12 +9,27 @@ from app.services.records import department_records
 
 
 POLL_SECONDS = 1
+CACHE_SECONDS = 5
 
 
-def records_payload(factory, department, *, runtime_dir=None):
-    # 每次独立短会话，避免长连接持有事务/旧快照。复用日志投影，状态和金额不另算。
-    with factory() as session:
-        return encode_records(department_records(session, department, runtime_dir=runtime_dir))
+from threading import Lock
+from time import monotonic
+
+
+def records_payload(factory, department, *, runtime_dir=None, view='summary'):
+    # 合并同一进程内的重复读取；首页只编码人员摘要，不再每秒重投影历史详情。
+    if not hasattr(factory, '_records_cache'):
+        factory._records_cache = {}
+        factory._records_lock = Lock()
+    key = (department, view)
+    with factory._records_lock:
+        entry = factory._records_cache.get(key)
+        if entry and monotonic() - entry[0] < CACHE_SECONDS:
+            return entry[1]
+        with factory() as session:
+            result = encode_records(department_records(session, department, runtime_dir=runtime_dir, view=view))
+        factory._records_cache[key] = (monotonic(), result)
+        return result
 
 
 def encode_records(data):

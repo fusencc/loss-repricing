@@ -35,14 +35,14 @@ test('live records receive persisted snapshots, report interruption and close th
   }
 })
 
-test('records page keeps only visited snapshots and isolates late messages across switches and visibility changes', async t => {
+test('records page caches summaries and isolates late messages across switches and visibility changes', async t => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
   t.after(() => server.close())
   const { default: component } = await server.ssrLoadModule('/src/RecordsPage.vue')
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' })
   const preferences = new Map()
   const sources = []
-  const originals = ['document', 'window', 'EventSource'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)])
+  const originals = ['document', 'window', 'localStorage', 'fetch', 'EventSource'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)])
   t.after(() => {
     for (const [name, descriptor] of originals) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor)
@@ -52,6 +52,8 @@ test('records page keeps only visited snapshots and isolates late messages acros
   Object.assign(globalThis, {
     document,
     window: { location: { search: '' }, localStorage: { getItem: key => preferences.get(key), setItem: (key, val) => preferences.set(key, val) } },
+    localStorage: { getItem: key => preferences.get(key), setItem: (key, val) => preferences.set(key, val) },
+    fetch: async () => ({ ok: false }),
     EventSource: class {
       constructor(url) {
         this.department = new URL(url, 'http://localhost').searchParams.get('department')
@@ -69,12 +71,16 @@ test('records page keeps only visited snapshots and isolates late messages acros
   t.after(() => { if (app._instance) app.unmount() })
   const [first, fifth, twelfth] = recordDepartments.map(({ id }) => id)
   const item = name => ({ id: name, seller: { id: name, name }, status: '不调价' })
-  const snapshot = (department, items = []) => ({ department, items, total: items.length })
+  const snapshot = (department, items = []) => ({ department, sellers: items.map(item => ({
+    id: `seller:${item.id}`, name: item.id, assigned: true, total: 1, latestPriced: null,
+    counts: { 已提价: 0, 待处理: 0, 不调价: 1 },
+  })), total: items.length, updated_at: items.map(item => item.id).join(),
+    counts: { 已提价: 0, 待处理: 0, 不调价: items.length }, today_total: items.length, today_sellers: items.length })
   const firstSaved = snapshot(first, [item('甲')])
 
-  assert.deepEqual(sources.map(source => source.department), [first], 'do not prefetch other departments')
+  assert.deepEqual(sources.map(source => source.department), [first], 'only the current department opens a live connection')
   assert.equal(page.loading, true)
-  assert.equal(page.refreshing, false)
+  assert.equal(page.refreshing, true)
   sources[0].emit(firstSaved)
   page.sellerQuery = '甲'
   page.selectedSeller = 'seller:甲'
@@ -129,8 +135,9 @@ test('records page keeps only visited snapshots and isolates late messages acros
   sources[2].emit(snapshot(first, [item('隐藏后迟到')]))
   sources[3].emit(snapshot(fifth, [item('丙')]))
   assert.equal(page.refreshing, false)
-  assert.equal(page.data.items[0].id, '丙')
-  assert.deepEqual([...preferences.values()], [fifth], 'only the department preference is stored')
+  assert.equal(page.data.sellers[0].name, '丙')
+  assert.equal(preferences.get('loss-repricing:records-department'), fifth)
+  assert.equal(JSON.parse(preferences.get('loss-repricing:records-directory'))[first][0].name, '甲')
 
   page.changeDepartment(first)
   assert.deepEqual(page.data, latest, 'store only the most recent success for each department')
@@ -139,10 +146,34 @@ test('records page keeps only visited snapshots and isolates late messages acros
   assert.equal(page.loading, true)
   assert.deepEqual(sources.map(source => source.department), [first, fifth, first, fifth, first, twelfth])
   assert.ok(sources.slice(0, -1).every(source => source.closed))
+
+  const requests = []
+  const detailRows = [{ id: 'older-success' }, { id: 'newer-pending' }]
+  globalThis.fetch = async url => {
+    const parsed = new URL(url, 'http://localhost')
+    if (parsed.pathname !== '/api/records') return { ok: false }
+    requests.push(parsed.searchParams)
+    return { ok: true, json: async () => ({ items: detailRows }) }
+  }
+  const range = { start: '2026-11-24', end: '2026-11-25' }
+  const detail = await page.sellerDetails('seller:甲', range)
+  assert.deepEqual(detail, detailRows, 'details retain all rows, not only latest priced')
+  assert.deepEqual(await page.sellerDetails('seller:甲', range), detailRows)
+  assert.equal(requests.length, 1, 'repeat detail reads share the short cache')
+  assert.deepEqual(Object.fromEntries(requests[0]), { department: twelfth, seller: 'seller:甲', ...range })
+  sources.at(-1).emit(snapshot(twelfth, [item('甲')]))
+  await page.sellerDetails('seller:甲', range)
+  assert.equal(requests.length, 2, 'new summary invalidates detail cache even without a newer timestamp')
+  await page.sellerDetails('seller:甲', { start: range.end, end: range.end })
+  assert.equal(requests.length, 3, 'a different date range fetches its own detail')
+  assert.equal(requests[2].get('start'), range.end)
+  page.changeDepartment(first)
+  page.changeDepartment(twelfth)
+  assert.equal(page.data.sellers[0].name, '甲')
   app.unmount()
   assert.equal(sources.at(-1).closed, true)
   sources.at(-1).emit(snapshot(twelfth))
   document.dispatchEvent(new Event('visibilitychange'))
-  assert.equal(page.data, null)
-  assert.equal(sources.length, 6)
+  assert.equal(page.data.sellers[0].name, '甲')
+  assert.equal(sources.length, 8)
 })

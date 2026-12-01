@@ -1,5 +1,7 @@
 """本机真实提价日志，只读打开权威 live 档案，不提供管理或执行入口。"""
 from contextlib import asynccontextmanager
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from threading import Lock
 import sqlite3
 import time
@@ -52,23 +54,15 @@ def create_records_app(database_path: Path, bindings_path: Path):
     def health():
         return {'mode': 'live', 'read_only': True}
 
-    def read_records(department):
-        with Session(engine) as session:
-            data = department_records(session, department, mode='live')
-        # 仅应用用户明确确认的展示归属，不写 Ownership 或更改任何账号权限。
+    def read_records(department, *, view='detail', seller=None, start=None, end=None):
         bindings = json.loads(bindings_path.read_text()) if bindings_path.exists() else []
-        for item in data['items']:
-            # 名单和部门批次保存的 ERP 销售员优先于历史商品展示绑定。
-            if (item['seller']['id'] or '').startswith('erp:'):
-                continue
-            for binding in bindings:
-                if item['key'] == binding['key']:
-                    item['seller'] = binding['seller']
-                    break
-        return data
+        with Session(engine) as session:
+            return department_records(session, department, mode='live', view=view,
+                seller=seller, start=start, end=end, bindings=bindings)
 
-    def payload(department):
-        entry = cache.get(department)
+    def payload(department, view='detail'):
+        key = (department, view)
+        entry = cache.get(key)
         if entry and time.monotonic() - entry[1] < 5:
             return entry[2]
         # 只允许一个重算；已有视图的读者不排队等待其他部门的重算。
@@ -80,28 +74,35 @@ def create_records_app(database_path: Path, bindings_path: Path):
             clean_path = Path(get_settings().runtime_dir) / 'erp-clean.sqlite3'
             clean_stamp = tuple(path.stat().st_mtime_ns if path.exists() else None
                                for path in (clean_path, Path(str(clean_path) + '-wal')))
-            stamp = (version, binding_time, clean_stamp)
-            entry = cache.get(department)
+            stamp = (version, binding_time, clean_stamp, datetime.now(ZoneInfo('Asia/Shanghai')).date())
+            entry = cache.get(key)
             if entry and (entry[0] == stamp or time.monotonic() - entry[1] < 5):
                 return entry[2]
-            result = encode_records(read_records(department))
-            if len(cache) >= 16 and department not in cache:
+            result = encode_records(read_records(department, view=view))
+            if len(cache) >= 16 and key not in cache:
                 cache.pop(next(iter(cache)))
-            cache[department] = (stamp, time.monotonic(), result)
+            cache[key] = (stamp, time.monotonic(), result)
             return result
         finally:
             cache_lock.release()
 
+    @app.get('/api/records/summary')
+    def summary(department: str | None = None, view: str = 'summary'):
+        return Response(payload(department, 'directory' if view == 'directory' else 'summary'), media_type='application/json')
+
     @app.get('/api/records')
-    def records(department: str | None = None):
+    def records(department: str | None = None, seller: str | None = None,
+                start: str | None = None, end: str | None = None):
         try:
+            if seller is not None or start is not None or end is not None:
+                return read_records(department, seller=seller, start=start, end=end)
             return Response(payload(department), media_type="application/json")
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
 
     @app.get('/api/records/stream')
     async def records_stream(request: Request, department: str | None = Query(None, max_length=200)):
-        return await stream_response(request, lambda: payload(department))
+        return await stream_response(request, lambda: payload(department, 'summary'))
 
     @app.get('/')
     def index():
