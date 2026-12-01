@@ -218,7 +218,7 @@ class ManualLiveAdapter:
             platform=prepared_platform,client=self.client)
         prepared = prepare_online_states(capture, [target], sales=sales, platform=prepared_platform,
             local_history=history, fixed_fees=fixed, official_history=official_history,
-            price_references=price_references)
+            current_fx=fx, price_references=price_references)
         write_verified(self.directory / (capture['capture_id']+'-preparation.json'), {'preparation': prepared, 'activity': activity, 'authorization': a})
         if prepared['issues'] or len(prepared['online']) != 1: raise ValueError(str(prepared['issues']))
         state = dict(prepared['online'][0]['state'], fee_scope='normal')

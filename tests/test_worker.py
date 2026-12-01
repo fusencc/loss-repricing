@@ -319,8 +319,7 @@ def test_daily_capture_retries_when_fx_is_unavailable(tmp_path, monkeypatch, dep
             if name in departments_to_collect:
                 capture = {'department': name, 'capture_id': 'no-orders',
                            'groups': [{'candidate_order_ids': []}], 'capture_complete': name == empty or fx_available}
-                evaluate = _prepare_evaluation(config, capture, replay=False,
-                                               current_fx={'date': day.isoformat()} if fx_available else None)
+                evaluate = _prepare_evaluation(config, capture, replay=False)
                 on_department(evaluate())
         if fx_available:
             on_department(dict(scope, status='completed', fx_status='saved', ready_prices=2))

@@ -1,7 +1,7 @@
 """可插入经审计数据合同的 HTTP 边界。公司字段由合同明示，默认关闭真实请求。
 
 这是live定价任务的通用合同适配器，不是管理员ERP默认批量下载入口。
-collect读取四候选、在线状态和当日汇率并构造Snapshot；来源请求及字段须由合同提供。
+collect 按合同读取四类候选、在线状态及 ERP 开放接口汇率，构造 Snapshot。
 本适配器仍拒绝export异步合同；独立的ERP批量下载在erp_bulk_capture.py，
 不代表这里已接通四组来源、在线价格/七日销量/保护历史或完整可执行定价合同。
 """
@@ -16,10 +16,11 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.adapters.base import LookupResult, SourceUnavailable, SubmitResult
+from app.adapters.erp_rates import query_current_erp_fx
 from app.adapters.excel import VAT_UPLOAD_COLUMNS, XLSX_MIME, price_upload_workbook
 from app.adapters.normalization import (
-    FX_FIELDS, LINE_CONSTANTS, LINE_FIELDS, LOOKUP_FIELDS, LOOKUP_OPTIONAL, ONLINE_CONSTANTS,
-    ONLINE_FIELDS, SAFE_LABEL, fx_rates, identity_text, mapped, money, online_state, read_path, source_line,
+    LINE_CONSTANTS, LINE_FIELDS, LOOKUP_FIELDS, LOOKUP_OPTIONAL, ONLINE_CONSTANTS,
+    ONLINE_FIELDS, SAFE_LABEL, identity_text, mapped, money, online_state, read_path, source_line,
     source_record_issue, source_stamp, source_time, valid_path, variant_key,
 )
 from app.adapters.sales_auth import SalesAuth
@@ -31,7 +32,7 @@ from app.domain.types import Decision, SiteContract, Snapshot, VariantKey
 
 SOURCES = ("loss_allocatable", "loss_pending", "blocked_allocatable", "blocked_pending")
 assert set(SOURCES) == REQUIRED_SOURCES
-COLLECTIONS = (*SOURCES, "online", "fx")
+COLLECTIONS = (*SOURCES, "online")
 UPLOAD_PATH = "/Api/api-tiktok-sales/operationLog/priceUpload"
 PRICE_BASIS = "actual_including_vat"
 TIMEOUT = httpx.Timeout(30, connect=5)
@@ -160,18 +161,13 @@ def _check_collection(name, spec, services):
         raise ValueError("来源日期映射未齐备")
     if "export" in spec:
         raise ValueError("异步导出任务绑定尚未接入")
-    if name == "fx":
-        _fields(spec, FX_FIELDS)
-        if spec.get("pagination") is not None:
-            raise ValueError("汇率来源必须为单个已确认对象")
+    if not valid_path(spec.get("records_path")):
+        raise ValueError("缺少记录列表路径")
+    if name == "online":
+        _fields(spec, ONLINE_FIELDS, static=ONLINE_CONSTANTS)
     else:
-        if not valid_path(spec.get("records_path")):
-            raise ValueError("缺少记录列表路径")
-        if name == "online":
-            _fields(spec, ONLINE_FIELDS, static=ONLINE_CONSTANTS)
-        else:
-            _fields(spec, LINE_FIELDS, static=LINE_CONSTANTS)
-        _check_pagination(spec)
+        _fields(spec, LINE_FIELDS, static=LINE_CONSTANTS)
+    _check_pagination(spec)
 
 
 def _check_submit(spec, services):
@@ -223,6 +219,7 @@ class HttpAdapter:
     mode = "live"
 
     def __init__(self, settings: Settings, client: httpx.Client | None = None):
+        self._settings = settings
         self._enabled = settings.live_submit_enabled
         self._erp_token = settings.erp_token
         self._erp_credentials = None
@@ -454,7 +451,7 @@ class HttpAdapter:
         }
         lines, online, issues, stamps = [], [], [], []
         unlocated_candidate_rows = False
-        for name in (*SOURCES, "online"):
+        for name in COLLECTIONS:
             spec = self._collections[name]
             stamp, records = self._list_source(spec, variables, business_date)
             normalized, row_issues, unlocated = self._normalize_records(name, spec, records)
@@ -480,18 +477,17 @@ class HttpAdapter:
             issues.extend(row_issues)
             stamps.append(stamp)
 
-        spec = self._collections["fx"]
-        payload = self._fetch(spec, variables)
-        try:
-            stamps.append(source_stamp(payload, spec, business_date))
-            fx_date, rates = fx_rates(payload, spec["field_map"], business_date)
-        except BAD_DATA:
-            raise SourceUnavailable("汇率来源日期、汇率方向基准或数据格式无效") from None
+        fx = query_current_erp_fx(self._settings, client=self._client)
+        fx_date = date.fromisoformat(fx['date'])
+        if fx_date != business_date:
+            raise SourceUnavailable('ERP 汇率的业务日期与本批次不一致')
+        stamps.append(source_time(fx['queried_at']))
         # 保留所有来源中最早的采集时间，避免本地取数时间覆盖旧来源的原始时间。
         return Snapshot(
-            as_of=min(stamps), business_date=business_date, fx_date=fx_date, fx_rates=rates,
+            as_of=min(stamps), business_date=business_date, fx_date=fx_date, fx_rates=fx['source_rates'],
+            fx_rate_unit='cny_per_currency',
             lines=lines, online=online, contracts=self._sites, complete_sources=list(SOURCES),
-            source_versions=self._versions, source_issues=issues, unlocated_candidate_rows=unlocated_candidate_rows,
+            source_versions={**self._versions, "fx": fx["version"]}, source_issues=issues, unlocated_candidate_rows=unlocated_candidate_rows,
         )
 
     def submit(self, execution_id: str, decision: Decision) -> SubmitResult:

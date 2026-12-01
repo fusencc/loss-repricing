@@ -95,7 +95,7 @@ class FeeModel(BaseModel):
     revenue_factor: FiniteDecimal
     fixed_cost: FiniteDecimal
     # 原币固定成本 / (原币/站点币)。已用站点币计成本时单位比值为1。
-    # 不预先截断循环小数成本；公司CNY报价必须由同一费用来源明确提供。
+    # 不预先截断循环小数成本；自动算价使用本部门的 ERP 汇率报价。
     fixed_cost_divisor: Annotated[Decimal, Field(gt=0, allow_inf_nan=False)] = Decimal(1)
     version: StrictStr
     verified: bool = False

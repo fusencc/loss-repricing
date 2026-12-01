@@ -20,8 +20,7 @@ def sources():
         'marketingRate':'10','otherRate':'0.001','packageFee':'0.0001','warehouseCost':'0.7','warehouseCostDomestic':'0.0001',
         'overseaPackageFee':'0.2','publishFee':'0.0001','dischargeFee':'0.35','orderProcessFee':'0.2'}
     sales={'schema_version':'sales-source-observations-v1','source_id':'SALES',**flags,
-        'overseas_rates':[rate],'issues':[],'currency_rate_unit':'cny_per_currency',
-        'currency_rates':[{'name':'CNY','rate':'1'},{'name':'PHP','rate':'0.1042'}]}
+        'overseas_rates':[rate],'issues':[]}
     platform={'schema_version':'sales-platform-controls-v1','source_id':'PLATFORM',**flags,'records':[{
         'erp_shop':'SHOPPH','product_id':'P1','observed_at':flags['completed_at'],'ref':'PLATFORM/1',
         'company_parent':{'shopName':'SHOPPH','shopId':'SHOP-ID','productId':'P1','bloc':'GROUP','department':'D1','localMainSku':'M1','productStatus':4,'mainlandId':1},
@@ -34,6 +33,7 @@ def sources():
     fixed={'schema_version':'sales-daily-pricing-fees-v2','source_id':'FIXED',**flags,'acquisition_complete':True,'artifact_file':'synthetic-fees.json','daily_source':{'version':'synthetic','checked_at':flags['queried_at']},
         'config':{'version':'fixed-test-v1','overseas':{'PH':rate},'public':{},'departments':{},'freight':{}}}
     return capture,[target],{'sales':sales,'platform':platform,
+        'current_fx':{'source_rates':{'CNY':'1','PHP':'0.1042'}},
         'local_history':local,'fixed_fees':fixed,'official_history':{
             'schema_version':'official-recent-price-v1','basis':'official_type_2_completion_time','synthetic':True,
             'source_id':'OFFICIAL','artifact_file':'synthetic.json','completed_at':flags['completed_at'],
@@ -251,7 +251,7 @@ def test_th_online_vat_flows_into_profit_model_without_new_source():
     variant=control['current_variants'][0]
     variant.update(currency='THB',overseasStockSum=0,overseasStockWarehouseInfo='[]',localWeight='21',costPrice='2')
     control['data']['skus'][0]['price']['currency']='THB'
-    inputs['sales']['currency_rates']=[{'name':'CNY','rate':'1'},{'name':'THB','rate':'0.1'}]
+    inputs['current_fx']['source_rates']['THB'] = '0.1'
     _,rate=direct_source()
     config=inputs['fixed_fees']['config']
     configure_direct(config,rate,'TH')
@@ -281,7 +281,7 @@ def test_erp_loss_is_priced_even_when_current_full_online_profit_is_positive(mod
     variant = control['current_variants'][0]
     variant.update(priceIncludeVat='200', marketPrice='100')
     control['data']['skus'][0]['price']['sale_price'] = '200'
-    inputs['sales']['currency_rates'][1]['rate'] = '0.1'
+    inputs['current_fx']['source_rates']['PHP'] = '0.1'
     if mode == 'direct':
         _, rate = direct_source()
         variant.update(overseasStockSum=0, overseasStockWarehouseInfo='[]', localWeight='21', costPrice='2')

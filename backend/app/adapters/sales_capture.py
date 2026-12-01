@@ -1,6 +1,6 @@
 """按ERP父产品候选读取销售来源原件；不把原始字段冒充完整定价快照。
 
-合同依据：当前销售前端及真实只读响应，读取父产品、逐父产品变体和费用币种报价。
+合同依据：当前销售前端及真实只读响应，读取父产品和逐父产品变体。
 费用由每日销售系统配置采集器统一保存，此处不重复查询费用。
 这里保留原币、百分数及空值，不推断销量窗口、保护或费用模型审核状态。
 """
@@ -20,15 +20,12 @@ from app.adapters.sales_read import read_response
 from app.adapters.erp_export_mapping import _product_ids
 from app.adapters.sales_auth import ORIGIN, SalesAuth
 from app.adapters.sales_contracts import SHOP_SITE_CONTRACT, site_from_shop_name
-from app.adapters.normalization import money
 from app.adapters.transport_privacy import private_request
-from app.domain.engine import SITE_CURRENCIES
 from app.services.erp_capture_store import write_verified
 
 
 PRODUCTS = '/Api/api-tiktok-sales/online/findByPage'
 VARIANTS = '/Api/api-tiktok-sales/online/findProductVariants/'
-CURRENCY_RATES = '/Api/api-b/rate/findAll'
 
 
 class _Issue(Exception):
@@ -75,7 +72,7 @@ def capture_sales_sources(settings, capture, *, client=None, page_size=100, prod
         'queried_at':datetime.now(timezone.utc).isoformat(), 'pricing_ready':False,
         'requested_product_ids':requested, 'missing_product_hint_orders':sorted(missing_hints),
         'products':[], 'variants':[], 'issues':[], 'files':[], 'fee_policy':'sales_daily_configuration',
-        'currency_rates':[], 'currency_rate_unit':'cny_per_currency', 'read_retries':[],
+        'read_retries':[],
         'shop_sites':{}, 'shop_site_contract':SHOP_SITE_CONTRACT,
     }
     owned = client is None
@@ -91,7 +88,7 @@ def capture_sales_sources(settings, capture, *, client=None, page_size=100, prod
     for order_id in sorted(missing_hints):
         issue('scope', 'missing_product_hint', order_id=order_id)
 
-    def request(stage, path, *, body=None, params=None):
+    def request(stage, path, *, body):
         nonlocal unavailable, last_request
         if unavailable:
             raise _Issue('source_not_attempted')
@@ -112,13 +109,13 @@ def capture_sales_sources(settings, capture, *, client=None, page_size=100, prod
                 raise OSError('销售来源原件回读不一致')
             result['files'].append({
                 'file':str(raw_path.resolve()), 'bytes':len(restored), 'sha256':sha256(restored).hexdigest(),
-                'stage':stage, 'attempt':attempt, 'path':path, 'request':params if params is not None else body,
+                'stage':stage, 'attempt':attempt, 'path':path, 'request':body,
                 'http_status':response.status_code, 'received_at':datetime.now(timezone.utc).isoformat(),
             })
         try:
-            response = read_response(lambda: client.request('GET' if params is not None else 'POST', ORIGIN + path,
+            response = read_response(lambda: client.post(ORIGIN + path,
                 headers={'Authorization':'Bearer ' + token},
-                **({'params':params} if params is not None else {'json':body}),
+                json=body,
                 timeout=40, follow_redirects=False),archive,retry_events=result['read_retries'],stage=stage)
         except (httpx.HTTPError, SourceUnavailable):
             raise _Issue('source_request_failed') from None
@@ -130,13 +127,6 @@ def capture_sales_sources(settings, capture, *, client=None, page_size=100, prod
             payload = response.json(parse_float=Decimal)
         except ValueError:
             raise _Issue('source_response_invalid') from None
-        if path == CURRENCY_RATES:
-            if (not isinstance(payload, list) or any(not isinstance(row, dict)
-                    or not _identity(row.get('id')) or not isinstance(row.get('name'), str)
-                    or not row['name'].strip() for row in payload)
-                    or len({str(row['id']) for row in payload}) != len(payload)):
-                raise _Issue('currency_rate_response_invalid')
-            return payload
         code_field = 'code' if path == PRODUCTS else 'resp_code'
         if not isinstance(payload, dict) or type(payload.get(code_field)) is not int or payload[code_field] != 0:
             raise _Issue('source_business_failed')
@@ -202,28 +192,12 @@ def capture_sales_sources(settings, capture, *, client=None, page_size=100, prod
                 except _Issue as error:
                     issue('variant', error.code, batch=batch, product_id=target[1], shop=target[0])
 
-        sites = set()
         for product in result['products']:
             site = site_from_shop_name(product['shopName'])
             if site is None:
                 issue('identity', 'unknown_shop_site', product_id=product['productId'], shop=product['shopName'])
             else:
-                sites.add(site)
                 result['shop_sites'][product['shopName']] = site
-        if sites:
-            try:
-                rows = request('currency_rate', CURRENCY_RATES, params={})
-                result['currency_rates'] = rows
-                for currency in sorted({'CNY', *(SITE_CURRENCIES[site] for site in sites)}):
-                    values = [row.get('rate') for row in rows if row['name'] == currency]
-                    try:
-                        if len(values) != 1 or money(values[0]) <= 0 or (currency == 'CNY' and money(values[0]) != 1):
-                            raise ValueError()
-                    except ValueError:
-                        issue('currency_rate', 'currency_rate_missing_or_invalid', currency=currency)
-            except _Issue as error:
-                issue('currency_rate', error.code)
-        # 费用由每日统一配置采集器提供；本商品采集器不查询费率。
     finally:
         private_request.reset(context)
         if owned:

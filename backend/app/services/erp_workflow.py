@@ -94,7 +94,7 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
             except SourceUnavailable as error:
                 event('erp.failed', exception=error, source='erp', stage='collect', error_code='source_unavailable')
                 daily_fees = None
-            current_fx = _capture_round_fx(settings)
+            opening_fx = _capture_erp_fx(settings)
             if progress:
                 progress('阶段 1/2：按集团采集本轮订单名单和财务表。')
             options = {'excluded_order_ids': samples}
@@ -166,7 +166,7 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
             with httpx.Client(timeout=60, trust_env=False, follow_redirects=False) as department_client:
                 department_auth = SalesAuth(settings, department_client)
                 return _prepare_evaluation(settings, capture, replay=False, progress=progress,
-                    headers=headers, native=native, daily_fees=daily_fees, current_fx=current_fx,
+                    headers=headers, native=native, daily_fees=daily_fees, opening_fx=opening_fx,
                     client=department_client, auth=department_auth)
 
         def evaluate_department(capture, collected):
@@ -221,7 +221,7 @@ def _workflow_failure(error, capture=None):
     return result
 
 
-def _capture_round_fx(settings):
+def _capture_erp_fx(settings):
     try:
         current_fx = query_current_erp_fx(settings)
     except SourceUnavailable:
@@ -247,8 +247,8 @@ def _capture_erp_sources(settings, capture, progress, web_session):
 
 
 def _prepare_evaluation(settings, capture, *, replay, evidence=None, exports=None, progress=None, daily_fees=None,
-                        current_fx=None, headers=None, native=None, client=None, auth=None):
-    """取完销售数据后，返回只依赖本地数据的算价工作。"""
+                        opening_fx=None, headers=None, native=None, client=None, auth=None):
+    """取完部门算价输入后，返回算价工作。"""
     capture_id = capture['capture_id']
     if not replay and _capture_shortcut(capture):
         result = {
@@ -257,7 +257,7 @@ def _prepare_evaluation(settings, capture, *, replay, evidence=None, exports=Non
             'capture_complete': capture['capture_complete'], 'cleaning_status': capture.get('cleaning_status', 'saved'),
             'ready_prices': 0, 'execution_allowed': False,
         }
-        if not capture['capture_complete'] and current_fx is None:
+        if not capture['capture_complete']:
             result['fx_status'] = 'unavailable'
         return lambda: result
     sales_ref = None
@@ -279,9 +279,6 @@ def _prepare_evaluation(settings, capture, *, replay, evidence=None, exports=Non
     official_history = None
     native_status = 'not_requested'
     sales_status = 'not_requested'
-    fx_status = ('file_evidence' if evidence is not None else 'not_requested') if replay else (
-        'saved' if current_fx is not None else 'unavailable')
-
     def source_ref(source, *extra):
         fields = ('source_id', 'erp_capture_id', 'synthetic', 'sample_only', 'acquisition_complete',
                   'artifact_file', *extra)
@@ -344,11 +341,20 @@ def _prepare_evaluation(settings, capture, *, replay, evidence=None, exports=Non
                 platform=platform,progress=progress,client=client,auth=auth)
 
     def evaluate():
+        if replay:
+            current_fx = None
+            fx_status = 'file_evidence' if evidence is not None else 'not_requested'
+        else:
+            current_fx = _capture_erp_fx(settings)
+            if current_fx is None and opening_fx is not None:
+                current_fx = opening_fx
+                event('erp.fx_opening_reused', source='erp', capture_id=capture_id)
+            fx_status = 'saved' if current_fx is not None else 'unavailable'
         online_preparation = None
-        if pricing_targets and all(source is not None for source in (sales, platform, fixed_fees)):
+        if pricing_targets and all(source is not None for source in (sales, platform, fixed_fees, current_fx)):
             online_preparation = prepare_online_states(capture, pricing_targets, sales=sales,
                 platform=platform, local_history=local_history, fixed_fees=fixed_fees,
-                official_history=official_history, price_references=price_references)
+                official_history=official_history, current_fx=current_fx, price_references=price_references)
         report, digest = save_capture_preview(settings.runtime_dir, capture, evidence, exports=exports,
             current_fx=current_fx, sales_source=sales_ref, native_source=native_ref,
             order_preparation=order_preparation, order_headers_source=headers_ref,

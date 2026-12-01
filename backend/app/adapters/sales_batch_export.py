@@ -3,7 +3,6 @@ from collections import defaultdict
 from contextlib import closing
 import sqlite3
 from datetime import datetime, timezone
-from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 import json
@@ -20,8 +19,6 @@ from app.adapters.erp_order_loss import _number
 from app.adapters.erp_pricing import candidate_margin_limit
 from app.adapters.normalization import sku_text
 from app.adapters.sales_auth import COLLECTION_STOP_STATUSES, ORIGIN, SalesAuth
-from app.adapters.sales_capture import CURRENCY_RATES, _json_values
-from app.adapters.sales_read import retry_sales_read
 from app.adapters.transport_privacy import private_request
 from app.services.erp_capture_store import write_verified
 
@@ -281,7 +278,7 @@ def capture_sales_batch(settings, capture, candidates, shop_scopes, *, client=No
     directory = Path(settings.runtime_dir) / 'sales-source-captures' / source_id
     directory.mkdir(mode=0o700, parents=True)
     started = datetime.now(timezone.utc).isoformat()
-    parents, variants, files, rates = [], [], [], []
+    parents, variants, files = [], [], []
     export_tasks = []
     issues = [
         {'code': 'missing_product_hint', 'order_id': row['orderid']}
@@ -300,7 +297,6 @@ def capture_sales_batch(settings, capture, candidates, shop_scopes, *, client=No
             'queried_at': started, 'completed_at': datetime.now(timezone.utc).isoformat() if completed else None,
             'products': parents, 'variants': variants, 'files': files, 'issues': issues,
             'export_tasks': export_tasks,
-            'currency_rates': rates, 'currency_rate_unit': 'cny_per_currency',
             'acquisition_complete': completed and not issues,
             'summary': {'requested_products': len(ids), 'products': len(parents), 'variants': len(variants)},
             'artifact_file': str((directory / 'result.json').resolve()),
@@ -390,19 +386,6 @@ def capture_sales_batch(settings, capture, candidates, shop_scopes, *, client=No
                 queue = [job for job in queue if not collect(*job)]
                 if queue:
                     sleep(5)
-        if variants and auth.stopped_http_status is None:
-            try:
-                response = retry_sales_read(lambda: client.get(
-                    ORIGIN + CURRENCY_RATES, headers=auth.collection_headers(), timeout=30, follow_redirects=False))
-                if response.status_code == 429:
-                    auth.observe_collection_response(response)
-                response.raise_for_status()
-                raw = response.json(parse_float=Decimal)
-                if not isinstance(raw, list):
-                    raise ValueError('sales_currency_rates_invalid')
-                rates = _json_values(raw)
-            except (SourceUnavailable, httpx.HTTPError, ValueError) as error:
-                issues.append({'code': 'sales_currency_rate_unavailable', 'reason': type(error).__name__})
     finally:
         private_request.reset(context)
         if owned:

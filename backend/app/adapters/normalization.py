@@ -21,7 +21,6 @@ ONLINE_FIELDS = KEY_FIELDS | {
     "protected", "activity_locked", "sellable",
     "profit_check",
 }
-FX_FIELDS = frozenset({"fx_date", "rates"})
 LOOKUP_FIELDS = KEY_FIELDS | {"actual_price", "currency", "observed_at", "price_basis"}
 LOOKUP_OPTIONAL = frozenset({"effective_at", "row_status", "task_id", "execution_id"})
 # 请求日期只是查询条件。动态字段及空值必须从已确认的响应字段取证。
@@ -211,16 +210,3 @@ def online_state(record, spec, profit_versions):
         model["verified"] = model["verified"] and profit_versions.get(values["key"].site) == version
         values["profit_check"] = OnlineProfitCheck.model_validate(check)
     return OnlineState.model_validate(values)
-
-
-def fx_rates(data, field_map, business_date):
-    values = mapped(data, field_map)
-    fx_date = source_date(values["fx_date"])
-    rates = {key: money(value) for key, value in values["rates"].items()}
-    # 合同必须已确认方向为每 1 CNY 兑换的币种单位。旧工作簿的反向汇率不能直接沿用。
-    if (
-        fx_date != business_date or rates.get("CNY") != Decimal(1)
-        or any(not CURRENCY.fullmatch(key) or value <= 0 for key, value in rates.items())
-    ):
-        raise ValueError("汇率日期或 CNY 基准无效")
-    return fx_date, rates

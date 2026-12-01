@@ -48,7 +48,7 @@ def test_department_queue(tmp_path, monkeypatch):
     departments = ('A', 'B', 'C')
     monkeypatch.setattr(workflow, 'ERP_DEPARTMENTS', departments)
     monkeypatch.setattr(workflow, 'refresh_daily_fees', lambda *a, **kw: None)
-    monkeypatch.setattr(workflow, '_capture_round_fx', lambda *a: None)
+    monkeypatch.setattr(workflow, '_capture_erp_fx', lambda *a: None)
     monkeypatch.setattr(workflow, '_session', lambda *a: nullcontext())
     monkeypatch.setattr(workflow, 'capture_erp_bulk', lambda *a, **kw: {'groups': [], 'capture_complete': True})
     monkeypatch.setattr(workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext(([], [])))
@@ -184,7 +184,7 @@ def test_query_failure_propagation(tmp_path, monkeypatch):
     from app.adapters import sales_read
     monkeypatch.setattr(sales_read, 'sleep', lambda _: None)
     key = VariantKey(platform='TikTok', site='PH', shop_id='shop', product_id='P', item_id='IP', sku='SKU', warehouse='W')
-    for endpoint, status in [('rates', 429), ('history', 403), ('history', 503)]:
+    for endpoint, status in [('history', 429), ('history', 403), ('history', 503)]:
         seen = []
         item = '1234567890123456701'
         def route(request):
@@ -199,9 +199,6 @@ def test_query_failure_propagation(tmp_path, monkeypatch):
             if path == '/mock.xlsx':
                 seen.append('download')
                 return httpx.Response(200, content=workbook((item,)))
-            if path == export.CURRENCY_RATES:
-                seen.append('rates')
-                return httpx.Response(status, json=[]) if endpoint == 'rates' else httpx.Response(200, json=[])
             if path == history.COUNT_PATH:
                 seen.append('history')
                 return httpx.Response(status)

@@ -27,8 +27,6 @@ def transport(*, wrong_variant=False, drift=False, missing_variant_id=False):
         if path.endswith('/token'):
             return httpx.Response(200,json={'access_token':'TEST-SECRET','expires_in':3600,'token_type':'bearer'})
         assert request.headers['Authorization']=='Bearer TEST-SECRET'
-        if path.endswith('/api-b/rate/findAll'):
-            return httpx.Response(200,json=[{'id':1,'name':'CNY','rate':1},{'id':2,'name':'MYR','rate':'1.6'}])
         if path.endswith('/online/findByPage'):
             body=json.loads(request.content)
             assert body['blocNames']==['SAMPLE-GROUP']
@@ -170,22 +168,6 @@ def test_null_parent_site_uses_the_frontend_shop_name_contract():
     assert result['acquisition_complete']
     assert result['shop_sites']=={'SHOP1MY':'MY'}
     assert all(row['site'] is None for row in result['products'])
-
-
-def test_fee_fx_uses_the_company_currency_config_and_preserves_update_time(tmp_path):
-    from app.adapters.sales_capture import capture_sales_sources
-    base=transport()
-    def handler(request):
-        if request.url.path.endswith('/api-b/rate/findAll'):
-            assert request.method=='GET'
-            return httpx.Response(200,content=b'[{"id":1,"name":"CNY","rate":1},{"id":2,"name":"MYR","rate":1.6234567890123456789,"updatetime":"2026-11-11 15:20:53"}]')
-        return base.handle_request(request)
-    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        result=capture_sales_sources(settings(tmp_path),capture(),client=client)
-    assert result['currency_rates'][1]['rate']=='1.6234567890123456789'
-    assert result['currency_rates'][1]['updatetime']=='2026-11-11 15:20:53'
-    assert any(f['stage']=='currency_rate' for f in result['files'])
-
 
 
 def test_transient_parent_http_failure_recovers_without_losing_scope_or_originals(tmp_path,monkeypatch):

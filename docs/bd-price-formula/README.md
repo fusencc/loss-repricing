@@ -59,7 +59,7 @@ T 的单位是站点币/件，U 的单位是人民币/一单位站点币。在�
 | 系统配置 → 系统设置 → 公共费率 | `/Api/api-b/publicRate/list`。读适用行的 `expense`，`rateType` 为 0、1、2、4 时分别对应 V、W、X、Y；泰国直发的 V 另按父商品类目取。 |
 | TikTok 自动刊登 → 费率配置 → 直发费用配置 / 海外仓费用配置 | 直发用 `supplierrate/findByPage` 的部门行（`authType=2`）；海外仓用 `supplierrateoversea/findByPage` 的集团行（`authType=1`）。 |
 | TikTok 自动刊登 → 物流配置 → 直发物流配置 | `suppliership/findByPage` 取首续重模板。部门费用与物流均按站点、本土属性和 3PF 属性匹配；店铺属性来自 `shop/getShopOptionList`。 |
-| 公司汇率 | `/Api/api-b/rate/findAll`，找 `name` 等于站点币种的唯一一行，取其 `rate` 作为 U；人民币基准 `CNY` 的 `rate` 为 1。 |
+| 公司汇率 | ERP 开放接口 `/system/innerOpen/rate/list`。U 取对应站点的人民币报价（CNY/站点币）。 |
 
 下表按「BD项目」列号列出各字段的用途。
 
@@ -71,7 +71,7 @@ T 的单位是站点币/件，U 的单位是人民币/一单位站点币。在�
 | M 公开计划佣金 | 原表两式均扣 M。11 月 19 日确认项目不额外扣该项；基础平台佣金保留。同样输入下，若 M 填 10，程序比旧式高 10 个百分点；M 为 0 时没有这项差额。 |
 | N 定向佣金、O 广告佣金 | 原表两式均未引用，程序也未单独计入。营销费率在 AA 或 AL。 |
 | Q 产品成本价、R 产品重量、S 产品头程运费 | 直发 Q 取商品 `costPrice`，R 取 `localWeight`（克）以计算跨境运费。海外仓 Q、S 取当前有货仓的 `jqCostpriceList`、`jqFreightList`（人民币/件）。旧表 Q、R 要求绑定 SKU 累加；目前没有逐款证明组合商品的直发返回值已由上游合计。海外仓成本、头程或仓位不能唯一归属时，本轮不据此算价。 |
-| T 销售更新营销价格、U 汇率 | T 是拿来试利润的站点币单件售价。U 在完整费用公式中用销售系统的「人民币/一单位站点币」当日报价，把人民币成本折成站点币。ERP 单件亏损另按 ERP 的当日汇率折算。 |
+| T 销售更新营销价格、U 汇率 | T 是拿来试利润的站点币单件售价。U 取本部门算价前取得的 ERP 报价，用于成本和订单亏损换算。 |
 | V VAT 费率、W 平台费率、X 佣金费率、Y 仓库成本 | 直发公共配置：V → `vatRate`（泰国用当前父商品 `taxVatRate`），W → `procedureRate`，X → `commissionRate`，Y → `warehouseCost`。W、X 按售价扣百分比；Y 是人民币/件。 |
 | Z 退货费率、AA 营销费率、AB 其他费率、AC 包材费 | 直发部门配置 `returnRate`、`marketingRate`、`otherRate`、`packageFee`。前三项按售价计，包材按人民币/件计。 |
 | AD 固定运费、AE 跨境物流运费 | 原 AU4 只用 AE。当前 AE 先用 `localWeight`（克）和模板的 `firstWeight`、`firstAmount`、`secondWeight`、`secondAmount` 算出站点币运费，超首重按续重单位向上进档，再乘 U 换成人民币。部门或物流模板的 `fixedFreight` 非零时，该条待核实。 |

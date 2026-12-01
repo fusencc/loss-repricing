@@ -76,6 +76,7 @@ def test_void_order_finance_through_pricing_and_72h_protection(tmp_path, monkeyp
           'source_rates': {'CNY': '1', 'PHP': '0.1049'}, 'version': 'erp-current-config-usage-day-v1',
           'ref': 'FX', 'queried_at': clock.isoformat(), 'source_effective_date': None,
           'date_policy': 'current_config_on_usage_day', 'synthetic': True}
+    controls['current_fx'] = fx
     for recent_count in (0, 1):
         controls['official_history']['records']['I1']['count'] = recent_count
         online = prepare_online_states(capture, targets, **controls)
@@ -91,7 +92,7 @@ def test_void_order_finance_through_pricing_and_72h_protection(tmp_path, monkeyp
         if recent_count:
             assert not decision.ready and decision.reason_code == 'recent_price_change'
         else:
-            assert decision.ready and decision.upload_price == Decimal('76.81') and decision.target_actual > 0
+            assert decision.ready and decision.upload_price == Decimal('76.29') and decision.target_actual > 0
 
 
 def test_morning_filters_both_loss_groups_without_second_finance_observation(tmp_path):
@@ -168,7 +169,7 @@ def test_daily_void_finance_deduplicates_orders_seen_by_earlier_scheduled_rounds
     monkeypatch.setattr(erp_workflow, 'ERP_DEPARTMENTS', (dept,))
     monkeypatch.setattr(scheduled_departments, 'ERP_DEPARTMENTS', (dept,))
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *a, **k: {})
-    monkeypatch.setattr(erp_workflow, '_capture_round_fx', lambda settings: None)
+    monkeypatch.setattr(erp_workflow, '_capture_erp_fx', lambda settings: None)
     monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext((['sample', 'unrelated-sample'], [])))
     monkeypatch.setattr(erp_workflow, 'capture_void_departments', void_list)
     monkeypatch.setattr(erp_workflow, '_capture_erp_sources', lambda *a: (None, None))

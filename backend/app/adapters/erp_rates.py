@@ -16,11 +16,11 @@ import httpx
 
 from app.adapters.base import SourceUnavailable
 from app.adapters.erp_web import retry_erp_read
-from app.adapters.http import TIMEOUT
 from app.adapters.transport_privacy import private_request
 from app.config import Settings
 from app.domain.money import PRICE_CONTEXT
 
+TIMEOUT = httpx.Timeout(30, connect=5)
 VERSION = 'erp-rates-readonly-v1'
 PATH = '/system/innerOpen/rate/list'
 ALLOWED_BASES = {'http://103.198.125.2:16777/open', 'http://103.198.125.5:15672/open'}

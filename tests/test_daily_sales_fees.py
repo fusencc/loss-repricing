@@ -269,7 +269,7 @@ def test_workflow_retries_incomplete_shop_reads_once_before_department_pricing(
 
     fee_client.event_hooks['request'].append(shop_request)
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', refresh)
-    monkeypatch.setattr(erp_workflow, '_capture_round_fx', lambda *_: None)
+    monkeypatch.setattr(erp_workflow, '_capture_erp_fx', lambda *_: None)
     monkeypatch.setattr(erp_workflow, '_session', lambda *_: nullcontext())
     monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', lambda *a, **k: {'groups': [], 'capture_complete': True})
     monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext(([], [])))

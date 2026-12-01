@@ -76,12 +76,6 @@ def contract():
                 "params": {"day": "{business_date}"},
                 "field_map": online_fields, "constants": {"fee_scope": "normal"},
             },
-            "fx": {
-                "version": "rates-v1", "service": "erp", "method": "GET", "path": "/fx",
-                "params": {"day": "{business_date}"}, "as_of_path": "payload.timestamp",
-                "business_date_path": "payload.date",
-                "field_map": {"fx_date": "payload.rate_day", "rates": "payload.rates"},
-            },
         },
         "sites": {
             "MY": {"verified": True, "price_step": "0.01", "rounding": "ROUND_HALF_UP",
@@ -114,6 +108,13 @@ def make_adapter(tmp_path, monkeypatch):
     from app.adapters.http import HttpAdapter
 
     monkeypatch.setattr("app.adapters.http._utcnow", lambda: datetime.fromisoformat(OBSERVED))
+
+    class RateClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(OBSERVED).astimezone(tz)
+
+    monkeypatch.setattr("app.adapters.erp_rates.datetime", RateClock)
 
     def make(config, handler, *, enabled=True):
         path = tmp_path / "contract.json"
@@ -199,8 +200,11 @@ def collection_response(request):
         assert request.headers["authorization"] == "Bearer test-secret-v"
         data["rows"] = [ONLINE]
     else:
-        assert path == "/fx"
-        data.update(rate_day=DAY.isoformat(), rates={"MYR": "0.62", "CNY": "1"})
+        assert path == "/open/system/innerOpen/rate/list"
+        assert request.headers["authorization"] == "Bearer test-secret-e"
+        return httpx.Response(200, json={"success": True, "code": 200, "data": [
+            {"currency": "MYR", "rate": "1.6"}, {"currency": "CNY", "rate": "1"},
+        ]})
     return httpx.Response(200, json={"payload": data})
 
 
@@ -212,14 +216,15 @@ def test_collect_maps_four_sources_online_and_fx(contract, make_adapter):
     assert snapshot.complete_sources == SOURCES
     assert snapshot.business_date == snapshot.fx_date == DAY
     assert snapshot.as_of.isoformat() == OBSERVED
-    assert snapshot.fx_rates["MYR"] == Decimal("0.62")
+    assert snapshot.fx_rates["MYR"] == Decimal("1.6")
+    assert snapshot.fx_rate_unit == "cny_per_currency"
     line = snapshot.lines[0]
     assert line.source == "loss_allocatable"
     assert line.key == VariantKey(**IDENTITY)
     assert line.loss_amount == Decimal("-0.9999999999999999")
     assert json.loads(line.row_id) == ["0002", "0001"] and line.row_id in line.source_ref
     assert snapshot.online[0].profit_check.model.verified
-    assert snapshot.source_versions["fx"] == "rates-v1"
+    assert snapshot.source_versions["fx"] == "erp-current-config-usage-day-v1"
 
 
 def test_live_http_does_not_require_or_trust_external_price_history(contract, make_adapter):
@@ -504,7 +509,7 @@ def test_worker_persists_bad_source_and_prices_independent_target(contract, make
         with app.state.factory() as session:
             assert session.scalar(select(func.count()).select_from(Execution)) == 0
 
-    assert requests == [*(f"/candidates/{source}" for source in SOURCES), "/online", "/fx"]
+    assert requests == [*(f"/candidates/{source}" for source in SOURCES), "/online", "/open/system/innerOpen/rate/list"]
 
 
 

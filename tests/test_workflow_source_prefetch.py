@@ -4,10 +4,14 @@ from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
+from app.adapters.base import SourceUnavailable
 from app.services import erp_workflow as workflow
 
 
-def test_rate_limited_partial_capture_prices_known_targets(tmp_path, monkeypatch):
+@pytest.mark.parametrize("erp_fx_unavailable", [False, True])
+def test_rate_limited_partial_capture_prices_known_targets(tmp_path, monkeypatch, erp_fx_unavailable):
     capture = {'capture_id': 'capture', 'department': 'D', 'capture_complete': False,
                'groups': [{'candidate_order_ids': ['order']}], 'rate_limit_observed': True}
 
@@ -47,15 +51,39 @@ def test_rate_limited_partial_capture_prices_known_targets(tmp_path, monkeypatch
         return None, targets, []
     monkeypatch.setattr(workflow, 'filter_candidate_history', filter_history)
     monkeypatch.setattr(workflow, 'capture_sku_price_references', lambda *a, **k: {})
-    monkeypatch.setattr(workflow, 'prepare_online_states', lambda *a, **k: {'online': [], 'issues': []})
+    fx = {'ref': 'department-fx', 'source_rates': {'CNY': '1', 'PHP': '0.1'}}
+    opening_fx = {'ref': 'opening-fx', 'source_rates': {'CNY': '1', 'PHP': '0.11'}}
+    expected_fx = opening_fx if erp_fx_unavailable else fx
+    fx_checks = []
+
+    def query_fx(settings):
+        fx_checks.append('query')
+        if erp_fx_unavailable:
+            raise SourceUnavailable('ERP FX unavailable')
+        return fx
+
+    def prepare_online(*args, current_fx, **kwargs):
+        assert current_fx is expected_fx
+        fx_checks.append('profit')
+        return {'online': [], 'issues': []}
+
+    monkeypatch.setattr(workflow, 'query_current_erp_fx', query_fx)
+    monkeypatch.setattr(workflow, 'prepare_online_states', prepare_online)
     final = {'preview_id': 'preview', 'synthetic': True, 'decisions': [{'ready': True}],
              'global_issues': ['候选名单未取全'], 'issues': [], 'summary': {}}
-    monkeypatch.setattr(workflow, 'save_capture_preview', lambda *a, **k: (final, 'digest'))
+    def save_preview(*args, current_fx, **kwargs):
+        assert current_fx is expected_fx
+        fx_checks.append('pricing')
+        return final, 'digest'
+
+    monkeypatch.setattr(workflow, 'save_capture_preview', save_preview)
     monkeypatch.setattr(workflow, 'summarize_seller_candidates', lambda *a: {})
 
     evaluate = workflow._prepare_evaluation(SimpleNamespace(runtime_dir=tmp_path), capture, replay=False,
-                                            headers=headers, native=native, daily_fees={})
+                                            headers=headers, native=native, daily_fees={}, opening_fx=opening_fx)
+    assert fx_checks == []
     result = evaluate()
+    assert fx_checks == ['query', 'profit', 'pricing']
     assert seen == [{'erp_shop': 'shop', 'erp_sku': 'sku', 'main_sku': 'main', 'key': key}]
     assert result['status'] == 'needs_attention' and result['ready_prices'] == 1
     assert result['rate_limit_observed'] and result['platform_status'] == 'saved'

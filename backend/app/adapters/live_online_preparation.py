@@ -33,7 +33,7 @@ def marketing_price_matches_discount(
 
 
 def prepare_online_states(capture,targets,*,sales,platform,local_history,fixed_fees,official_history,
-                          price_references=None):
+                          current_fx, price_references=None):
     capture=dict(capture,synthetic=capture.get('synthetic',False),sample_only=capture.get('sample_only',False))
     if type(capture['synthetic']) is not bool or type(capture['sample_only']) is not bool:
         raise ValueError('采集环境标记无效')
@@ -157,13 +157,12 @@ def prepare_online_states(capture,targets,*,sales,platform,local_history,fixed_f
                 rate['vatRate'] = str(vat)
                 rate['vat_source'] = {**rate['vat_source'], 'kind': 'sales_sku_batch_export',
                                       'path': '/Api/api-tiktok-sales/online/export', 'field': 'VAT费率'}
-            quotes=[row['rate'] for row in sales['currency_rates'] if row.get('name')==currency]
-            cny=[row['rate'] for row in sales['currency_rates'] if row.get('name')=='CNY']
-            if (sales.get('currency_rate_unit')!='cny_per_currency' or len(quotes)!=1
-                    or len(cny)!=1 or money(cny[0])!=1):raise ValueError('公司费用报价单位或基准未确认')
+            quote = current_fx['source_rates'].get(currency)
+            if quote is None:
+                raise ValueError(f'本轮 ERP 汇率缺少 {currency}')
             fee=(compile_overseas_fee(variant,rate,site=key.site,warehouse=key.warehouse,
-                company_cny_per_currency=quotes[0]) if mode=='overseas' else
-                compile_direct_fee(variant,rate,site=key.site,company_cny_per_currency=quotes[0]))
+                company_cny_per_currency=quote) if mode=='overseas' else
+                compile_direct_fee(variant,rate,site=key.site,company_cny_per_currency=quote))
             if 'vat_source' in rate:
                 fee['proof']['vat_source'] = {**rate['vat_source'],
                     'source_ref': export_proof['ref'] if export_proof else control['ref'],

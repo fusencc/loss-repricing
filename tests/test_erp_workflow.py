@@ -167,7 +167,7 @@ def test_fresh_collection_runs_download_clean_evaluate_and_archive(tmp_path, mon
     assert (tmp_path / 'source-fx' / 'test-company-fx.json').is_file() is fx_available
     if fx_available:
         stored_fx = json.loads((tmp_path / 'source-fx' / 'test-company-fx.json').read_text())
-        assert datetime.fromisoformat(stored_fx['queried_at']) < datetime.fromisoformat(collected['queried_at'])
+        assert datetime.fromisoformat(stored_fx['queried_at']) >= datetime.fromisoformat(collected['queried_at'])
     assert any('汇率' in message for message in result['global_issues']) is not fx_available
     # ERP财务样例没有父产品字段，销售阶段应留下具体缺项，而非声称已取全。
     assert result['sales_status'] == 'partial'
