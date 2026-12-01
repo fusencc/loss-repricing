@@ -188,15 +188,20 @@ async function sellerDetails(id: string, range: BusinessDateRange, dept = depart
   try { return await job } finally { detailPending.delete(key) }
 }
 let detailRequest = 0
+let displayedDetailKey = ''
 async function loadDetails() {
   const current = ++detailRequest
   if (!dialogOpen.value || !selectedSeller.value) return
+  const context = `${department.value}:${selectedSeller.value}:${logRange.value.start}:${logRange.value.end}`
   detailLoading.value = true
   detailError.value = ''
-  logItems.value = []
+  if (displayedDetailKey !== context) logItems.value = []
   try {
     const items = await sellerDetails(selectedSeller.value, logRange.value)
-    if (current === detailRequest) logItems.value = items
+    if (current === detailRequest) {
+      logItems.value = items
+      displayedDetailKey = context
+    }
   } catch {
     if (current === detailRequest) detailError.value = '日志读取未成功，请重新选择日期或打开销售员重试。'
   } finally {
@@ -252,7 +257,7 @@ onUnmounted(() => {
         <div>
           <strong>{{ departmentName }}</strong>
           <span v-if="data">今日 {{ sellerCount }} 位销售员，共 {{ data.today_total }} 条记录<span v-if="data.unassigned_today">，含待分配记录</span></span>
-          <span v-if="refreshing" class="records-refreshing">更新中…</span>
+          <span v-if="refreshing" class="records-refreshing records-loading-status" role="status"><span class="records-loading-ring" aria-hidden="true"></span>更新中…</span>
           <span v-if="data?.updated_at" class="records-refreshing">最近记录更新 {{ timeLabel(data.updated_at) }}</span>
         </div>
         <div v-if="data" class="records-counts"><span v-for="state in states" :key="state"><i :class="recordTone(state)"></i>{{ state === '不调价' ? '不调价' : state }} <b>{{ counts[state] }}</b></span><span class="records-activity-placeholder"><i class="neutral"></i>活动中</span></div>
@@ -271,7 +276,7 @@ onUnmounted(() => {
             </button>
           </div>
         </div>
-        <div v-if="loading" class="records-empty records-loading" role="status"><h3>正在读取部门日志</h3><p>记录读取后会在这里完整展示。</p></div>
+        <div v-if="loading" class="records-empty records-loading" role="status"><span class="records-loading-ring" aria-hidden="true"></span><h3>正在读取部门日志</h3><p>记录读取后会在这里展示。</p></div>
         <div v-else-if="!groups.length" class="records-empty motion-reveal"><h3>{{ data ? '暂无提价记录' : '记录暂未加载' }}</h3><p>{{ data ? '部门产生提价处理记录后，会按销售员展示在这里。' : '恢复连接后会自动重试。' }}</p></div>
         <div v-else-if="!visibleGroups.length" class="records-empty" role="status">
           <h3>未找到销售员</h3><p>请换一个姓名关键词。</p>
@@ -320,10 +325,18 @@ onUnmounted(() => {
         </div>
         <p v-if="downloadError" class="records-error" role="alert">{{ downloadError }}</p>
       </template>
-      <p v-if="detailLoading" role="status">正在读取所选日期日志…</p>
-      <p v-if="detailError" class="records-error" role="alert">{{ detailError }}</p>
-      <SellerRecordLogs v-if="activeSeller" v-show="!detailLoading && !detailError" :key="activeSeller.id" :items="logItems"
-        :empty-message="logRange.start === logRange.end ? '当天无记录。' : '所选日期范围内没有记录。'" />
+      <div class="records-detail-stage" :aria-busy="detailLoading">
+        <div v-if="detailLoading && !logItems.length" class="records-detail-placeholder" role="status">
+          <p class="records-loading-status records-detail-loading"><span class="records-loading-ring" aria-hidden="true"></span>正在读取日志…</p>
+          <div v-for="row in 3" :key="row" class="records-detail-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
+        </div>
+        <span v-else-if="detailLoading" class="records-detail-updating records-loading-status" role="status"><span class="records-loading-ring" aria-hidden="true"></span>更新中…</span>
+        <p v-if="detailError" class="records-error" role="alert">{{ detailError }}</p>
+        <Transition name="records-detail-reveal">
+          <SellerRecordLogs v-if="activeSeller" v-show="(!detailLoading || logItems.length !== 0) && !detailError" :key="activeSeller.id" :items="logItems"
+            :empty-message="logRange.start === logRange.end ? '当天无记录。' : '所选日期范围内没有记录。'" />
+        </Transition>
+      </div>
     </el-dialog>
   </div>
 </template>

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'vite'
-import { createRenderer, ssrContextKey } from 'vue'
+import { createRenderer, nextTick, ssrContextKey } from 'vue'
 import { recordDepartments } from '../src/records-model.ts'
 import { connectRecords } from '../src/records-live.ts'
 
@@ -170,6 +170,28 @@ test('records page caches summaries and isolates late messages across switches a
   page.changeDepartment(first)
   page.changeDepartment(twelfth)
   assert.equal(page.data.sellers[0].name, '甲')
+
+  page.selectedSeller = 'seller:甲'
+  page.logRange = range
+  page.dialogOpen = true
+  await nextTick()
+  await page.loadDetails()
+  assert.deepEqual(page.logItems, detailRows)
+  let completeRefresh
+  globalThis.fetch = async () => new Promise(resolve => { completeRefresh = resolve })
+  sources.at(-1).emit(snapshot(twelfth, [item('甲')]))
+  assert.equal(page.detailLoading, true)
+  assert.deepEqual(page.logItems, detailRows, 'refreshing the same seller/date keeps existing content visible')
+  const refreshingDetails = page.loadDetails()
+  completeRefresh({ ok: true, json: async () => ({ items: [{ id: 'updated' }] }) })
+  await refreshingDetails
+  assert.deepEqual(page.logItems, [{ id: 'updated' }])
+  assert.equal(page.detailLoading, false)
+  page.logRange = { start: '2026-12-01', end: '2026-12-01' }
+  await nextTick()
+  assert.deepEqual(page.logItems, [], 'changing dates never shows the previous range as current results')
+  completeRefresh({ ok: true, json: async () => ({ items: [] }) })
+  await page.loadDetails()
   app.unmount()
   assert.equal(sources.at(-1).closed, true)
   sources.at(-1).emit(snapshot(twelfth))

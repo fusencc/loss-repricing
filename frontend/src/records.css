@@ -116,6 +116,17 @@
 .records-stage-field dd{margin:0;overflow-wrap:anywhere}
 .records-stage-field dd strong.records-value-red{color:#ff7d82}
 .records-stage-field strong{font-family:"Bahnschrift","Segoe UI",sans-serif;font-size:15px;font-weight:500;color:var(--r-mint);line-height:1.5}
+.records-detail-stage{position:relative;height:min(560px,calc(100dvh - 220px));min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.records-detail-stage>.records-log-scope{height:100%;min-height:0}
+.records-detail-placeholder{position:absolute;inset:0;overflow:hidden}
+.records-detail-skeleton{display:grid;grid-template-columns:2fr 1fr 1fr;gap:20px;margin:0 28px;padding:28px 0;border-bottom:1px solid var(--r-line)}
+.records-detail-skeleton span{height:34px;border-radius:6px;background:#b9c5dd0d}
+.records-detail-skeleton span:first-child{width:80%}
+.records-detail-updating{position:absolute;right:28px;bottom:12px;z-index:1;padding:5px 9px;border-radius:8px;background:#1c2840ed;color:var(--r-muted);font-size:12px;pointer-events:none}
+.records-loading-status{display:inline-flex;align-items:center;gap:7px}
+.records-loading-ring{display:inline-block;flex:none;width:13px;height:13px;box-sizing:border-box;border:2px solid #b4f4df30;border-top-color:var(--r-mint);border-right-color:var(--r-mint);border-radius:50%;vertical-align:middle}
+.records-loading>.records-loading-ring{display:block;width:26px;height:26px;margin:0 auto 16px}
+.records-detail-loading{padding:18px 28px;margin:0;color:var(--r-muted);font-size:13px;min-height:56px;box-sizing:border-box}
 .records-log-target dd,.records-change-up{color:var(--r-mint)}
 .records-log>.sku-price-reference{grid-column:1/-1;margin:0;font-size:12px}
 @media(max-width:900px){

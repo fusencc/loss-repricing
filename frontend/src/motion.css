@@ -34,16 +34,17 @@
 
   .stat-card:active { transform: translateY(0); }
 
-  .records-loading::after {
-    content: '';
-    display: block;
-    width: 26px;
-    height: 2px;
-    margin: 12px auto 0;
-    border-radius: 2px;
-    background: var(--r-mint);
+  .records-detail-reveal-enter-active {
+    transition: opacity 180ms ease-out, transform 220ms var(--motion-ease);
+  }
+
+  .records-detail-reveal-enter-from {
     opacity: 0;
-    animation: motion-loading 950ms ease-in-out 130ms infinite;
+    transform: translateY(6px);
+  }
+
+  .records-loading-ring {
+    animation: records-ring-turn 900ms linear infinite;
   }
 
   /* Element Plus continues to manage modal lifecycle, focus and Escape. */
@@ -101,9 +102,8 @@
   to { transform: none; }
 }
 
-@keyframes motion-loading {
-  0%, 100% { opacity: .32; transform: translateX(-12px); }
-  50% { opacity: .85; transform: translateX(12px); }
+@keyframes records-ring-turn {
+  to { transform: rotate(360deg); }
 }
 
 @media (prefers-reduced-motion: reduce) {
