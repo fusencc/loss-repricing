@@ -69,8 +69,10 @@ def test_batch_reuses_export_and_only_fetches_overseas_details(tmp_path, retry_s
 
 
 @pytest.mark.parametrize('status', [503, 403, 429])
-def test_incomplete_parent_batch_keeps_confirmed_batches(tmp_path, status):
-    products = [f'P{i:03d}' for i in range(101)]
+def test_incomplete_parent_batch_keeps_confirmed_batches(tmp_path, status, monkeypatch):
+    # Skip per-product progress file writes for this full-size batching test.
+    monkeypatch.setattr('app.adapters.sales_batch_controls.write_json', lambda *args: None)
+    products = [f'P{i:04d}' for i in range(2001)]
     pages = []
 
     def request(req):
@@ -78,22 +80,22 @@ def test_incomplete_parent_batch_keeps_confirmed_batches(tmp_path, status):
         body = json.loads(req.content)
         batch = body['productIdStr'].split()
         page = body['page']
-        pages.append((batch[0], page))
-        if batch[0] == 'P050':
+        assert body['limit'] == 1000
+        pages.append((batch[0], len(batch), page))
+        if batch[0] == 'P1000':
             if page == 2:
                 return httpx.Response(status)
-            rows = parent_rows(batch) + parent_rows(batch, 'OTHER')
-            return httpx.Response(200, json={'code': 0, 'count': 101, 'data': rows})
+            return httpx.Response(200, json={'code': 0, 'count': 1001, 'data': parent_rows(batch)})
         return httpx.Response(200, json={'code': 0, 'count': len(batch), 'data': parent_rows(batch)})
 
     result = controls(tmp_path, products, request)
-    expected = products[:50] + (['P100'] if status == 503 else [])
+    expected = products[:1000] + (['P2000'] if status == 503 else [])
     assert [row['product_id'] for row in result['records']] == expected
     assert {issue['product_id'] for issue in result['issues']} == set(products) - set(expected)
     assert not result['acquisition_complete']
-    expected_pages = [('P000', 1), ('P050', 1), ('P050', 2)]
+    expected_pages = [('P0000', 1000, 1), ('P1000', 1000, 1), ('P1000', 1000, 2)]
     if status == 503:
-        expected_pages += [('P050', 2), ('P100', 1)]
+        expected_pages += [('P1000', 1000, 2), ('P2000', 1, 1)]
     assert pages == expected_pages
 
 

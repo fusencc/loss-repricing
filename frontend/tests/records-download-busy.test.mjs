@@ -57,7 +57,7 @@ test('actual page keeps each download busy through fetch and Excel, shares detai
   assert.equal(page.downloadBusy(b.id), false)
   await page.downloadTodaySeller(a)
   assert.equal(reads.length, 1, 'duplicate clicks never start another read')
-  assert.deepEqual(Object.fromEntries(reads[0].url.searchParams), { department: dept, seller: a.id, ...range })
+  assert.deepEqual(Object.fromEntries(reads[0].url.searchParams), { view: 'seller', department: dept, seller: a.id, ...range })
   const shared = page.sellerDetails(a.id, range)
   const dialog = page.downloadRange(a, range, 'dialog')
   assert.equal(reads.length, 1, 'dialog and download reuse the pending complete detail read')

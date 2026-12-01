@@ -233,14 +233,14 @@ def records_summary(request: Request, department: str | None = None, view: str =
 @router.get("/records")
 def records(request: Request, department: str | None = Query(None, max_length=200),
             seller: str | None = None, start: str | None = None, end: str | None = None,
-            limit: int | None = None, offset: int = 0, keyword: str = '', status: str | None = None):
+            limit: int | None = None, offset: int = 0, keyword: str = '', status: str | None = None, view: str = 'detail'):
     """免登录部门日志，仅投影保存数据；管理接口保持独立认证。"""
     from app.services.records import department_records
     with request.app.state.factory() as session:
         try:
             return department_records(session, department, runtime_dir=request.app.state.config.runtime_dir,
                                       seller=seller, start=start, end=end, limit=limit, offset=offset,
-                                      keyword=keyword, status=status)
+                                      keyword=keyword, status=status, view='seller' if view == 'seller' else 'detail')
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from None
 

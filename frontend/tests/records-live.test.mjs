@@ -155,12 +155,13 @@ test('records page caches summaries and isolates late messages across switches a
     requests.push(parsed.searchParams)
     return { ok: true, json: async () => ({ items: detailRows }) }
   }
+  sources.at(-1).emit(snapshot(twelfth)) // Establish the stream baseline before the detail read.
   const range = { start: '2026-11-24', end: '2026-11-25' }
   const detail = await page.sellerDetails('seller:甲', range)
   assert.deepEqual(detail, detailRows, 'details retain all rows, not only latest priced')
   assert.deepEqual(await page.sellerDetails('seller:甲', range), detailRows)
   assert.equal(requests.length, 1, 'repeat detail reads share the short cache')
-  assert.deepEqual(Object.fromEntries(requests[0]), { department: twelfth, seller: 'seller:甲', ...range })
+  assert.deepEqual(Object.fromEntries(requests[0]), { view: 'seller', department: twelfth, seller: 'seller:甲', ...range })
   sources.at(-1).emit(snapshot(twelfth, [item('甲')]))
   await page.sellerDetails('seller:甲', range)
   assert.equal(requests.length, 2, 'new summary invalidates detail cache even without a newer timestamp')
@@ -181,6 +182,8 @@ test('records page caches summaries and isolates late messages across switches a
   let refreshResponse
   globalThis.fetch = async () => refreshResponse ??= new Promise(resolve => { completeRefresh = resolve })
   sources.at(-1).emit(snapshot(twelfth, [item('甲')]))
+  assert.equal(page.detailLoading, false, 'unchanged reconnect frame does not re-read details')
+  sources.at(-1).emit({ ...snapshot(twelfth, [item('甲')]), updated_at: 'second revision' })
   assert.equal(page.detailLoading, true)
   assert.deepEqual(page.logItems, detailRows, 'refreshing the same seller/date keeps existing content visible')
   const refreshingDetails = page.loadDetails()

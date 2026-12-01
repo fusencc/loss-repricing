@@ -1,7 +1,7 @@
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'vite'
-import { createSSRApp } from 'vue'
+import { createRenderer, createSSRApp, h, nextTick, ref, ssrContextKey } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { ID_INJECTION_KEY } from 'element-plus'
 import { filterRecordBusinessDates } from '../src/records-model.ts'
@@ -12,6 +12,40 @@ before(async () => {
   Component = (await server.ssrLoadModule('/src/SellerRecordLogs.vue')).default
 })
 after(async () => { await server?.close() })
+
+test('observe the actual list end only while that query has another page', async t => {
+  const observations = []
+  const globals = ['IntersectionObserver', 'document'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)])
+  t.after(() => { for (const [k, descriptor] of globals) {
+    if (descriptor) Object.defineProperty(globalThis, k, descriptor); else delete globalThis[k]
+  } })
+  globalThis.document = { visibilityState: 'visible' }
+  globalThis.IntersectionObserver = class {
+    constructor(callback, options) { this.callback = callback; this.options = options; observations.push(this) }
+    observe(el) { this.observed = el }
+    disconnect() { this.closed = true }
+  }
+  const status = ref('全部'), hasMore = ref(false), busy = ref(false)
+  let requests = 0, resets = 0
+  const child = { ...Component, render: () => null }
+  const app = createRenderer({ createComment: () => ({}), insert() {}, remove() {}, parentNode: () => ({}), nextSibling: () => null }).createApp({
+    render: () => h(child, { items: [], emptyMessage: '', status: status.value, hasMore: hasMore.value,
+      loadingMore: busy.value, onMore() { requests++; busy.value = true } }) }).provide(ssrContextKey, {})
+  const state = app.mount({}).$.subTree.component.setupState
+  t.after(() => app.unmount())
+  state.list = { clientHeight: 400, scrollTo() { resets++ } }; state.listEnd = { label: 'end' }
+  await nextTick(); assert.equal(observations.length, 0, '8/8 needs no observer')
+  hasMore.value = true; await nextTick()
+  const first = observations[0]
+  assert.equal(first.options.root, state.list); assert.equal(first.observed, state.listEnd)
+  first.callback([{ isIntersecting: false }]); assert.equal(requests, 0)
+  status.value = '待处理'; await nextTick(); assert.equal(first.closed, true); assert.equal(resets, 1)
+  first.callback([{ isIntersecting: true }]); assert.equal(requests, 0, 'ignore queued callback from previous query')
+  const second = observations[1]; second.callback([{ isIntersecting: true }]); await nextTick()
+  second.callback([{ isIntersecting: true }]); assert.equal(requests, 1)
+  hasMore.value = false; busy.value = false; await nextTick()
+  second.callback([{ isIntersecting: true }]); assert.equal(requests, 1)
+})
 
 const item = () => ({
   id: 'compact-log', seller: { id: 'synthetic-seller', name: '测试销售员' }, status: '待核验',
@@ -256,7 +290,7 @@ test('identity copy buttons expose names and empty local live regions; missing v
   const source = await readFile(new URL('../src/RecordIdCopy.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /ElMessage/)
   assert.match(source, /await copyRecordId\(props\.value, props\.label, document\)/)
-  assert.match(source, /<ElTooltip :visible="!!feedback"/)
+  assert.match(source, /<ElTooltip v-if="feedback" visible virtual-triggering :virtual-ref="button"/)
   assert.match(source, /window\.setTimeout\(.*result\.duration\)/)
   const row = item()
   row.key.sku = ''

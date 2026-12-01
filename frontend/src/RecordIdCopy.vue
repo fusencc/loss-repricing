@@ -6,6 +6,7 @@ import { copyRecordId } from './record-id-copy'
 
 const props = withDefaults(defineProps<{ value: string; label: string; prefix?: string; showIcon?: boolean; inline?: boolean }>(), { showIcon: true })
 const feedback = ref('')
+const button = ref<HTMLButtonElement>()
 let dismiss: number | undefined
 
 async function copy() {
@@ -21,14 +22,14 @@ onBeforeUnmount(() => window.clearTimeout(dismiss))
 
 <template>
   <span class="records-id-copy" :class="{ 'records-id-copy-text-only': !showIcon, 'records-id-copy--inline': inline }">
-    <!-- 挂在遮罩内，避开列表滚动裁剪并保持在日历浮层下方。 -->
-    <ElTooltip :visible="!!feedback" append-to=".records-overlay" placement="right-start"
+    <button ref="button" type="button" class="records-id-copy-button"
+      :aria-label="`复制${label}：${value}`" :title="`点击复制${label}`" @click="copy">
+      <span>{{ prefix }}{{ value }}</span><CopyDocument v-if="showIcon" aria-hidden="true" />
+    </button>
+    <!-- 仅在复制后创建浮层，不让首屏每个商品的四个身份字段各挂载一个提示组件。 -->
+    <ElTooltip v-if="feedback" visible virtual-triggering :virtual-ref="button" append-to=".records-overlay" placement="right-start"
       :fallback-placements="['top-start', 'bottom-start']" :offset="8"
       :show-arrow="false" :enterable="false" popper-class="records-id-copy-feedback">
-      <button type="button" class="records-id-copy-button"
-        :aria-label="`复制${label}：${value}`" :title="`点击复制${label}`" @click="copy">
-        <span>{{ prefix }}{{ value }}</span><CopyDocument v-if="showIcon" aria-hidden="true" />
-      </button>
       <template #content><span aria-hidden="true">{{ feedback }}</span></template>
     </ElTooltip>
     <span class="records-sr" role="status">{{ feedback }}</span>

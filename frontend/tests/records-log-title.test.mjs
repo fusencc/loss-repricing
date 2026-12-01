@@ -39,8 +39,6 @@ test('date controls and download are together and leave extra space beside the c
     assert.ok(picker.includes(`:model-value="logRange.${boundary}"`))
     assert.ok(picker.includes(`@update:model-value="changeLogDate('${boundary}', $event)"`))
   }
-  assert.match(source, /limit: '10', offset: String\(offset\)/)
-  assert.match(source, /start: logRange\.value\.start, end: logRange\.value\.end/)
   assert.match(source, /downloadRange\(activeSeller, logRange, 'dialog'\)/)
   assert.match(css, /\.records-log-calendar\.el-popper\{[^}]*--el-bg-color-overlay:rgba\(/)
   assert.match(css, /\.records-log-title\{[^}]*display:flex;[^}]*padding-right:16px/)

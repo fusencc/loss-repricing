@@ -133,6 +133,7 @@ def test_dated_detail_sql_excludes_historical_execution_projection(client, monke
         execute = session.execute
         projected = []
         statements = []
+        classified, batches = [], []
         def track(statement, *args, **kwargs):
             result = execute(statement, *args, **kwargs)
             if 'request_current_actual' in str(statement):
@@ -140,10 +141,20 @@ def test_dated_detail_sql_excludes_historical_execution_projection(client, monke
                 rows = result.all()
                 projected.extend(row.id for row in rows)
                 return rows
+            if ' AS online_rows' in str(statement) or ' AS source_versions' in str(statement):
+                rows = result.all()
+                target = classified if ' AS online_rows' in str(statement) else batches
+                target.extend(row.id for row in rows)
+                return rows
             return result
         monkeypatch.setattr(session, 'execute', track)
-        data = department_records(session, 'department:Tiktok一部', seller='seller:seller-1',
-            start='2026-11-17', end='2026-11-17')
+        params = dict(seller='seller:seller-1', start='2026-11-17', end='2026-11-17')
+        data = department_records(session, 'department:Tiktok一部', **params)
+        assert len(classified) == 144 and len(batches) == 4
+        classified.clear(); batches.clear(); projected.clear()
+        popup = department_records(session, 'department:Tiktok一部', view='seller', limit=10, **params)
+        assert classified == ['i3'] and batches == ['b3']
+        assert popup['items'] == data['items'] and popup['total'] == data['total']
     assert projected == ['i3']
     assert 'batches.business_date >=' in statements[0]
     assert 'batches.business_date <=' in statements[0]

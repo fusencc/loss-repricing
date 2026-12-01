@@ -1,5 +1,5 @@
 // SSE（服务器发送事件）只接收已落库日志。浏览器负责断线重连，重连首帧为最新完整视图。
-export function connectRecords<T>(department: string, receive: (data: T) => void, failed: () => void) {
+export function connectRecords<T>(department: string, receive: (data: T, frame: string) => void, failed: () => void) {
   const query = new URLSearchParams(department ? { department } : {})
   const source = new EventSource(`/api/records/stream?${query}`)
   source.onmessage = event => {
@@ -10,7 +10,7 @@ export function connectRecords<T>(department: string, receive: (data: T) => void
       failed()
       return
     }
-    receive(data)
+    receive(data, event.data)
   }
   source.onerror = failed
   return () => source.close()

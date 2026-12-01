@@ -15,11 +15,14 @@ from app.adapters.base import SourceUnavailable
 from app.services.erp_capture_store import write_json
 
 
+PARENT_BATCH_SIZE = 1000
+
+
 def _parent_batch(read, batch, offset, bloc):
     matches = defaultdict(list)
     page = 1
     while True:
-        body = {'page': page, 'limit': 100, 'blocNames': [bloc], 'productIdStr': ' '.join(batch)}
+        body = {'page': page, 'limit': PARENT_BATCH_SIZE, 'blocNames': [bloc], 'productIdStr': ' '.join(batch)}
         value, observed = read(ACTIVITY_PATH, body, f'parents-{offset:05d}-{page}.json')
         if value.get('code') != 0:
             raise ValueError('批量父商品列表读取失败')
@@ -29,7 +32,7 @@ def _parent_batch(read, batch, offset, bloc):
             if product in batch and row.get('bloc') == bloc:
                 matches[row.get('shopName'), product].append((row, observed))
         # 漏页时尚不能判断同一店铺产品是否只出现一次。
-        if len(rows) < 100 or page * 100 >= value['count']:
+        if len(rows) < PARENT_BATCH_SIZE or page * PARENT_BATCH_SIZE >= value['count']:
             return matches
         page += 1
 
@@ -74,9 +77,10 @@ def capture_batch_controls(settings, capture, targets, *, sales, client=None, au
         return response.json(parse_float=Decimal), observed
 
     try:
-        for offset in range(0,len(ids),50):
-            batch=ids[offset:offset+50]
-            if progress:progress(f'批量读取父商品：{offset+1}-{min(offset+50,len(ids))}/{len(ids)}。')
+        for offset in range(0, len(ids), PARENT_BATCH_SIZE):
+            batch = ids[offset:offset + PARENT_BATCH_SIZE]
+            if progress:
+                progress(f'批量读取父商品：{offset + 1}-{offset + len(batch)}/{len(ids)}。')
             try:
                 parents.update(_parent_batch(read, batch, offset, settings.erp_capture_bloc))
             except (SourceUnavailable, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as error:

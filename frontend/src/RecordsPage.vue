@@ -4,6 +4,7 @@ import { Download, Search } from '@element-plus/icons-vue'
 import { ElDatePicker } from 'element-plus'
 import { timeLabel } from './api'
 import { connectRecords } from './records-live'
+import { SellerPages } from './records-pages'
 import { recordTone, recordDisplayStates, recordDepartments, initialRecordDepartment, sortedSellerSummaries,
   todayBusinessDateRange, type RecordStatusFilter, type BusinessDateRange, type RecordData, type SellerGroup, type SellerSummary, type RecordSummary, type RecordItem } from './records-model'
 import { formatDecimal } from './decimal-display'
@@ -23,6 +24,8 @@ try {
 const department = ref(initialRecordDepartment(requestedDepartment, savedDepartment))
 const departments = recordDepartments
 const snapshots = new Map<string, RecordSummary>()
+const liveFrames = new Map<string, string>()
+const visibleDepartment = ref('')
 const directoryKey = 'loss-repricing:records-directory'
 const directories = new Map<string, SellerSummary[]>()
 try {
@@ -65,6 +68,7 @@ const logItems = shallowRef<RecordItem[]>([])
 const detailLoading = ref(false)
 const detailHasLoaded = ref(false)
 const detailError = ref('')
+const retryAppend = ref(false)
 const detailTotal = ref(0)
 const detailCounts = ref<RecordData['counts']>({})
 const detailMatchedTotal = ref(0)
@@ -72,8 +76,15 @@ const detailNextOffset = ref<number | null>(null)
 const detailMoreLoading = ref(false)
 const detailStatus = ref<RecordStatusFilter>('全部')
 const detailKeyword = ref('')
-const details = new Map<string, { items: RecordItem[]; at: number }>()
-const detailPending = new Map<string, Promise<RecordItem[]>>()
+const details = new Map<string, SellerPages>()
+function sellerPages(id: string, range: BusinessDateRange, dept = department.value) {
+  const key = JSON.stringify([dept, id, range.start, range.end])
+  const pages = details.get(key) ?? new SellerPages(dept, id, range)
+  details.delete(key)
+  details.set(key, pages)
+  if (details.size > 16) details.delete(details.keys().next().value!)
+  return pages
+}
 const departmentName = computed(() => departments.find(entry => entry.id === department.value)?.name ?? '部门提价记录')
 const sellerCount = computed(() => data.value?.today_sellers ?? 0)
 const states = recordDisplayStates
@@ -89,6 +100,7 @@ let opener: HTMLElement | null = null
 
 function stopLive() {
   ++request
+  visibleDepartment.value = ''
   disconnect?.()
   disconnect = undefined
   refreshing.value = false
@@ -102,22 +114,23 @@ function startLive() {
   const id = department.value
   error.value = ''
   refreshing.value = true
-  if (!snapshots.has(id)) void fetch(`/api/records/summary?${new URLSearchParams({ department: id, view: 'directory' })}`)
-    .then(response => { if (!response.ok) throw new Error(); return response.json() })
-    .then((response: RecordSummary) => saveDirectory(response)).catch(() => { /* 摘要连接仍会更新目录。 */ })
-  disconnect = connectRecords<RecordSummary>(id, response => {
-    // 旧连接或不属于该部门的消息不能写入显示和快照。
+  disconnect = connectRecords<RecordSummary>(id, (response, frame) => {
     if (current !== request || response.department !== id) return
-    for (const [key, cached] of details) {
-      if (new URLSearchParams(key).get('department') === id) cached.at = 0
+    // 首帧建立基线；重连重播相同摘要时恢复连接状态，不重读销售员。
+    const previous = liveFrames.get(id)
+    const changed = previous !== undefined && previous !== frame
+    visibleDepartment.value = id
+    refreshing.value = false
+    error.value = ''
+    if (previous === frame) return
+    liveFrames.set(id, frame)
+    if (changed) for (const pages of details.values()) {
+      if (pages.query.get('department') === id) pages.invalidate()
     }
     saveDirectory(response)
     snapshots.set(id, response)
     data.value = response
-    if (dialogOpen.value) void loadDetails()
-    void prefetchDepartments(id)
-    refreshing.value = false
-    error.value = ''
+    if (changed && dialogOpen.value && activeSeller.value) void loadDetails()
     if (dialogOpen.value && !activeSeller.value) dialogOpen.value = false
   }, () => {
     if (current !== request) return
@@ -172,83 +185,101 @@ function saveDirectory(response: RecordSummary) {
   directoryRevision.value++
   try { localStorage.setItem(directoryKey, JSON.stringify(Object.fromEntries(directories))) } catch { /* 仅影响下次首屏。 */ }
 }
-let prefetching = false
-async function prefetchDepartments(current: string) {
-  if (prefetching) return
-  prefetching = true
-  try {
-    for (const entry of departments) {
-      if (entry.id === current || snapshots.has(entry.id) || document.visibilityState !== 'visible') continue
-      // 当前部门已经可见后，串行预取小摘要；不建立后台 SSE，也不读取历史详情。
-      await new Promise(resolve => setTimeout(resolve, 300))
-      const response = await fetch(`/api/records/summary?${new URLSearchParams({ department: entry.id })}`)
-      if (!response.ok) continue
-      const summary: RecordSummary = await response.json()
-      snapshots.set(entry.id, summary)
-      saveDirectory(summary)
+function sellerDetails(id: string, range: BusinessDateRange, dept = department.value) {
+  return sellerPages(id, range, dept).exportItems()
+}
+const focusReads = ref(0)
+async function prefetchSeller(group: SellerGroup) {
+  const today = todayBusinessDateRange()
+  const pages = sellerPages(group.id, selectedSeller.value === group.id && openedBusinessDate === today.start ? logRange.value : today)
+  pages.onOpen()
+  focusReads.value++
+  try { await pages.load('全部', '') } catch { /* 打开时可重试。 */ }
+  finally { focusReads.value-- }
+}
+
+// 当前摘要已呈现、销售员读取已结束后，每个空闲回调只发一个其他部门摘要。
+watch(() => focusReads.value || downloads.value.size || (dialogOpen.value && (detailLoading.value || detailMoreLoading.value))
+  ? '' : visibleDepartment.value, (current, _, onCleanup) => {
+  if (!current) return
+  const remaining = departments.filter(entry => entry.id !== current && !snapshots.has(entry.id))
+  const controller = new AbortController()
+  const { signal } = controller
+  let cancelIdle: (() => void) | undefined
+  onCleanup(() => { cancelIdle?.(); controller.abort() })
+  function scheduleNext() {
+    const entry = remaining.shift()
+    if (!entry || signal.aborted) return
+    const read = async () => {
+      if (signal.aborted || visibleDepartment.value !== current) return
+      try {
+        const response = await fetch(`/api/records/summary?${new URLSearchParams({ department: entry.id })}`, { signal, priority: 'low' })
+        if (response.ok) {
+          const summary: RecordSummary = await response.json()
+          if (!signal.aborted && visibleDepartment.value === current && summary.department === entry.id) {
+            snapshots.set(entry.id, summary)
+            saveDirectory(summary)
+          }
+        }
+      } catch { /* 预取失败不影响当前部门或下一个摘要。 */ }
+      scheduleNext()
     }
-  } catch { /* 预取失败不影响当前部门。 */ }
-  finally { prefetching = false }
-}
-async function sellerDetails(id: string, range: BusinessDateRange, dept = department.value) {
-  const query = new URLSearchParams({ department: dept, seller: id, start: range.start, end: range.end })
-  const key = query.toString()
-  const cached = details.get(key)
-  if (cached && Date.now() - cached.at < 5_000) return cached.items
-  const pending = detailPending.get(key)
-  if (pending) return pending
-  const job = (async () => {
-    const response = await fetch(`/api/records?${query}`)
-    if (!response.ok) throw new Error('日志读取失败')
-    const result: RecordData = await response.json()
-    details.set(key, { items: result.items, at: Date.now() })
-    return result.items
-  })()
-  detailPending.set(key, job)
-  try { return await job } finally { detailPending.delete(key) }
-}
+    if (window.requestIdleCallback) {
+      const handle = window.requestIdleCallback(read)
+      cancelIdle = () => window.cancelIdleCallback(handle)
+    } else {
+      const timer = setTimeout(read, 300)
+      cancelIdle = () => clearTimeout(timer)
+    }
+  }
+  scheduleNext()
+}, { flush: 'post' })
 let detailRequest = 0
-let displayedDetailKey = ''
+let displayedScope: SellerPages | undefined
 async function loadDetails(append = false) {
+  if (append && (detailMoreLoading.value || detailLoading.value || detailNextOffset.value === null)) return
   const current = ++detailRequest
   if (!dialogOpen.value || !selectedSeller.value) return
-  const context = JSON.stringify([department.value, selectedSeller.value, logRange.value])
-  const offset = append ? detailNextOffset.value : 0
-  if (offset === null) return
-  if (append) detailMoreLoading.value = true
-  else detailLoading.value = true
-  detailError.value = ''
-  if (displayedDetailKey !== context) {
+  const pages = sellerPages(selectedSeller.value, logRange.value)
+  const status = detailStatus.value, keyword = detailKeyword.value
+  const cached = pages.peek(status, keyword)
+  function show(page: NonNullable<typeof cached>) {
+    logItems.value = page.items
+    detailTotal.value = page.total
+    detailCounts.value = page.counts
+    detailMatchedTotal.value = page.matched
+    detailNextOffset.value = page.next
+    detailHasLoaded.value = true
+  }
+  if (displayedScope !== pages) {
+    displayedScope = pages
     detailHasLoaded.value = false
     logItems.value = []
-    detailNextOffset.value = null
-    detailTotal.value = 0
+    detailTotal.value = detailMatchedTotal.value = 0
     detailCounts.value = {}
+  }
+  detailError.value = ''
+  detailNextOffset.value = null
+  if (cached) show(cached)
+  else if (detailHasLoaded.value) {
+    // 保留整个日期的统计和筛选按钮，但别把上一条件的行显示在新状态下。
+    logItems.value = []
     detailMatchedTotal.value = 0
   }
-  const query = new URLSearchParams({ department: department.value, seller: selectedSeller.value,
-    start: logRange.value.start, end: logRange.value.end, limit: '10', offset: String(offset),
-    status: detailStatus.value, keyword: detailKeyword.value.trim() })
+  detailMoreLoading.value = append
+  detailLoading.value = !append && cached?.revision !== pages.revision
+  if (!append && !detailLoading.value) return
   try {
-    const response = await fetch(`/api/records?${query}`)
-    if (!response.ok) throw new Error('日志读取失败')
-    const result: RecordData = await response.json()
-    if (current === detailRequest) {
-      detailHasLoaded.value = true
-      logItems.value = append ? [...logItems.value, ...result.items] : result.items
-      detailTotal.value = result.total
-      detailCounts.value = result.display_counts ?? result.counts
-      detailMatchedTotal.value = result.matched_total ?? result.total
-      detailNextOffset.value = result.next_offset ?? null
-      displayedDetailKey = context
-    }
+    const result = await pages.load(status, keyword, append)
+    if (current === detailRequest && result) show(result)
   } catch {
-    if (current === detailRequest) detailError.value = '日志读取未成功，请重新选择日期或打开销售员重试。'
-  } finally {
     if (current === detailRequest) {
-      detailLoading.value = false
-      detailMoreLoading.value = false
+      retryAppend.value = append
+      detailError.value = append ? '下一页读取未成功，已显示的日志仍保留。'
+        : cached ? '日志更新未成功，保留上一次读取的结果。' : '日志读取未成功。'
     }
+  } finally {
+    if (current === detailRequest) detailLoading.value = detailMoreLoading.value = false
   }
 }
 function filterDetails(status: RecordStatusFilter, keyword: string) {
@@ -257,6 +288,7 @@ function filterDetails(status: RecordStatusFilter, keyword: string) {
 }
 watch([dialogOpen, selectedSeller, logRange, detailStatus, detailKeyword], (values, previous) => {
   const scopeChanged = values.slice(0, 3).some((value, index) => value !== previous[index])
+  if (scopeChanged && dialogOpen.value && selectedSeller.value) sellerPages(selectedSeller.value, logRange.value).onOpen()
   if (scopeChanged && (detailStatus.value !== '全部' || detailKeyword.value)) {
     detailStatus.value = '全部'
     detailKeyword.value = ''
@@ -284,8 +316,13 @@ async function downloadRange(group: Pick<SellerGroup, 'id' | 'name'>, range: Bus
   } finally { downloads.value.delete(key) }
 }
 
+let restoringFocus = false
 function restoreFocus() {
-  void nextTick(() => { if (opener?.isConnected) opener.focus() })
+  void nextTick(() => {
+    restoringFocus = true
+    opener?.isConnected && opener.focus()
+    restoringFocus = false
+  })
 }
 
 onMounted(() => {
@@ -346,7 +383,7 @@ onUnmounted(() => {
           <caption class="records-sr">{{ departmentName }}全部销售员提价记录，点击姓名查看本人详细日志</caption>
           <thead><tr><th scope="col">销售员 / 全部记录</th><th scope="col">最近已提价商品 / SKU</th><th scope="col">店铺 / 站点</th><th scope="col" title="算价选中的订单修正一次毛利，按原币展示">修正一次毛利</th><th scope="col">最近营销价变动</th><th scope="col">上传价</th><th scope="col">今日处理状态</th><th scope="col">最近更新</th></tr></thead>
           <tbody><tr v-for="(group, index) in visibleGroups" :key="group.id" class="records-person-row" :data-seller="group.id" @click="openSeller(group, $event)">
-            <td class="records-person-cell"><button class="records-person-button" :aria-label="`查看${group.name}的全部${group.total}条提价日志`" aria-haspopup="dialog" @click.stop="openSeller(group, $event)"><span class="records-avatar" :class="`tone-${index % 4}`" aria-hidden="true">{{ group.assigned ? group.name.slice(-1) : '?' }}</span><span><strong>{{ group.name }}</strong><small>共计{{ group.total }}条</small></span></button></td>
+            <td class="records-person-cell"><button class="records-person-button" :aria-label="`查看${group.name}的全部${group.total}条提价日志`" aria-haspopup="dialog" @pointerenter="$event.pointerType === 'mouse' && !dialogOpen && prefetchSeller(group)" @focus="!restoringFocus && !dialogOpen && prefetchSeller(group)" @click.stop="openSeller(group, $event)"><span class="records-avatar" :class="`tone-${index % 4}`" aria-hidden="true">{{ group.assigned ? group.name.slice(-1) : '?' }}</span><span><strong>{{ group.name }}</strong><small>共计{{ group.total }}条</small></span></button></td>
             <template v-if="group.latestPriced">
               <td class="records-product-cell"><strong>{{ group.latestPriced.key.sku || 'SKU 未记录' }}</strong><small>商品 {{ group.latestPriced.key.product_id || group.latestPriced.key.item_id || '未记录' }}</small></td>
               <td class="records-shop-cell"><strong>{{ group.latestPriced.shop_name || group.latestPriced.key.shop_id || '店铺未记录' }}</strong><small>{{ group.latestPriced.key.site }} / {{ group.latestPriced.key.platform }}</small></td>
@@ -391,12 +428,12 @@ onUnmounted(() => {
           <p class="records-loading-status records-detail-loading"><span class="records-loading-ring" aria-hidden="true"></span>正在读取日志…</p>
           <div v-for="row in 3" :key="row" class="records-detail-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
         </div>
-        <span v-else-if="detailLoading" class="records-detail-updating records-loading-status" role="status"><span class="records-loading-ring" aria-hidden="true"></span>更新中…</span>
-        <p v-if="detailError" class="records-error" role="alert">{{ detailError }}</p>
+        <span v-else-if="detailLoading" class="records-detail-updating records-loading-status" role="status"><span class="records-loading-ring" aria-hidden="true"></span>正在更新日志…</span>
+        <p v-if="detailError" class="records-error" role="alert">{{ detailError }} <button type="button" @click="loadDetails(retryAppend)">重试</button></p>
         <Transition name="records-detail-reveal">
-          <SellerRecordLogs v-if="activeSeller" v-show="(!detailLoading || detailHasLoaded) && !detailError" :key="activeSeller.id" :items="logItems"
+          <SellerRecordLogs v-if="activeSeller" v-show="detailHasLoaded" :key="[department, activeSeller.id, logRange.start, logRange.end].join('|')" :items="logItems"
             :total="detailTotal" :counts="detailCounts" :matched-total="detailMatchedTotal"
-            :status="detailStatus" :keyword="detailKeyword" :has-more="detailNextOffset !== null"
+            :status="detailStatus" :keyword="detailKeyword" :has-more="dialogOpen && !detailError && detailNextOffset !== null" :read-error="!!detailError"
             :loading-more="detailMoreLoading || detailLoading" @filter="filterDetails" @more="loadDetails(true)"
             :empty-message="logRange.start === logRange.end ? '当天无记录。' : '所选日期范围内没有记录。'" />
         </Transition>

@@ -25,7 +25,7 @@ from app.services.erp_capture_store import write_verified
 EXPORT = '/Api/api-tiktok-sales/online/export'
 TASKS = '/Api/api-tiktok-sales/exportTask/findByPage'
 _DEPARTMENT_RECHECK = object()
-BATCH_SIZE = 350
+BATCH_SIZE = 3500
 MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024
 FIELDS = (
     '产品ID', '商品ID', '本地主sku', '本地子sku', '平台子sku', '币种',

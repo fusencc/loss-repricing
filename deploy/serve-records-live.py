@@ -95,10 +95,10 @@ def create_records_app(database_path: Path, bindings_path: Path):
     @app.get('/api/records')
     def records(department: str | None = None, seller: str | None = None,
                 start: str | None = None, end: str | None = None, limit: int | None = None,
-                offset: int = 0, keyword: str = '', status: str | None = None):
+                offset: int = 0, keyword: str = '', status: str | None = None, view: str = 'detail'):
         try:
             if seller is not None or start is not None or end is not None or limit is not None or keyword or status:
-                return read_records(department, seller=seller, start=start, end=end,
+                return read_records(department, view='seller' if view == 'seller' else 'detail', seller=seller, start=start, end=end,
                                     limit=limit, offset=offset, keyword=keyword, status=status)
             return Response(payload(department), media_type="application/json")
         except ValueError as exc:

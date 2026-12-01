@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch, watchPostEffect } from 'vue'
 import { Search } from '@element-plus/icons-vue'
 import { formatDecimal } from './decimal-display.ts'
 import { timeLabel } from './api'
@@ -11,7 +11,7 @@ import { recordPrice, recordTone, recordStatusLabel, recordDisplayStates, countR
 
 const props = defineProps<{ items: RecordItem[]; emptyMessage: string;
   total?: number; counts?: Partial<Record<RecordStatusFilter, number>>; matchedTotal?: number;
-  status?: RecordStatusFilter; keyword?: string; hasMore?: boolean; loadingMore?: boolean }>()
+  status?: RecordStatusFilter; keyword?: string; hasMore?: boolean; loadingMore?: boolean; readError?: boolean }>()
 const emit = defineEmits<{ filter: [status: RecordStatusFilter, keyword: string]; more: [] }>()
 
 const statusFilter = computed(() => props.status ?? '全部')
@@ -21,7 +21,21 @@ const statuses: RecordStatusFilter[] = ['全部', ...recordDisplayStates]
 const counts = computed(() => props.counts ?? countRecordStatuses(props.items))
 const visibleItems = computed(() => props.total !== undefined ? props.items : filterRecordItems(props.items, statusFilter.value, keyword.value))
 
-const searchInput = ref<HTMLInputElement | null>(null)
+const list = ref<HTMLElement | null>(null)
+watch([statusFilter, keyword], () => list.value?.scrollTo({ top: 0, behavior: 'instant' }), { flush: 'post' })
+const listEnd = ref<HTMLElement | null>(null)
+watchPostEffect(onCleanup => {
+  const root = list.value, end = listEnd.value
+  if (!root || !end || !props.hasMore || props.loadingMore) return
+  const status = statusFilter.value, query = keyword.value
+  let active = true
+  const observer = new IntersectionObserver(entries => {
+    if (active && status === statusFilter.value && query === keyword.value && props.hasMore && !props.loadingMore
+      && root.clientHeight && document.visibilityState === 'visible' && entries.some(entry => entry.isIntersecting)) emit('more')
+  }, { root, rootMargin: '0px 0px 120px' })
+  observer.observe(end)
+  onCleanup(() => { active = false; observer.disconnect() })
+})
 </script>
 
 <template>
@@ -34,7 +48,7 @@ const searchInput = ref<HTMLInputElement | null>(null)
           @click="emit('filter', state, keyword)"><i v-if="state !== '全部'" class="records-log-filter-dot" :class="recordTone(state)" aria-hidden="true"></i>{{ state }} <span class="records-log-filter-count">{{ state === '全部' ? (total ?? items.length) : (counts[state] ?? 0) }}</span></button>
       </div>
       <div class="records-log-search" role="search">
-        <input ref="searchInput" :value="keyword" type="search"
+        <input :value="keyword" type="search"
           placeholder="搜索 SKU / 商品 / 店铺" aria-label="按SKU、商品或店铺筛选日志"
           @input="emit('filter', statusFilter, ($event.target as HTMLInputElement).value)"
           @keydown.esc="emit('filter', statusFilter, '')" />
@@ -42,7 +56,7 @@ const searchInput = ref<HTMLInputElement | null>(null)
       </div>
     </div>
 
-    <div class="records-log-list" tabindex="0" aria-label="所选日期的提价日志，可滚动查看">
+    <div ref="list" class="records-log-list" tabindex="0" aria-label="所选日期的提价日志，可滚动查看">
       <article v-for="item in visibleItems" :key="item.id" class="records-log" :data-record-id="item.id">
         <header class="records-log-heading">
           <div>
@@ -98,12 +112,12 @@ const searchInput = ref<HTMLInputElement | null>(null)
         </div>
         <SkuPriceReferenceView :reference="item.decision?.sku_price_reference" :price-limit="item.decision?.price_limit" />
       </article>
-      <p v-if="!visibleItems.length" class="records-log-empty" role="status">
+      <p v-if="!visibleItems.length && !loadingMore && !readError" class="records-log-empty" role="status">
         {{ (total ?? items.length) ? '当前筛选没有匹配的日志，可换状态或清空关键词。' : emptyMessage }}
       </p>
-      <div v-if="items.length" class="records-log-pagination">
+      <div v-if="items.length" ref="listEnd" class="records-log-pagination">
         <span>已显示 {{ items.length }} / {{ matchedTotal ?? items.length }} 条</span>
-        <button v-if="hasMore" type="button" :disabled="loadingMore" @click="emit('more')">{{ loadingMore ? '正在加载…' : '加载更多（10条）' }}</button>
+        <span v-if="hasMore" role="status">{{ loadingMore ? '正在加载…' : '滚动到底部继续查看' }}</span>
       </div>
     </div>
   </div>

@@ -364,8 +364,15 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
               'fx_rates', 'fx_date', 'fx_rate_unit')
     query = select(Batch.id, Batch.run_key, Batch.business_date, Batch.mode,
                    *(Batch.snapshot[key].label(key) for key in fields))
-    if mode is not None:
-        query = query.where(Batch.mode == mode)
+    batch_scope = [Batch.mode == mode] if mode is not None else []
+    dates = []
+    if start is not None:
+        dates.append(Batch.business_date >= start)
+    if end is not None:
+        dates.append(Batch.business_date <= end)
+    # 弹窗不消费历史部门目录，批次与商品归属只投影所选日期。
+    directory_scope = [*batch_scope, *dates] if view == 'seller' else batch_scope
+    query = query.where(*directory_scope)
     batches = {
         row.id: SimpleNamespace(id=row.id, run_key=row.run_key, business_date=row.business_date,
                                 mode=row.mode, snapshot={key: row._mapping[key] for key in fields})
@@ -377,8 +384,7 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
                         Item.decision['trace']['online_rows'].label('online_rows'))
                   .join(Batch, Item.batch_id == Batch.id)
                   .order_by(Item.updated_at.desc(), Batch.business_date.desc(), Item.id.desc()))
-    if mode is not None:
-        item_query = item_query.where(Batch.mode == mode)
+    item_query = item_query.where(*directory_scope)
     rows = []
     for row in session.execute(item_query):
         batch = batches.get(row.batch_id)
@@ -387,16 +393,19 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
         scope = SimpleNamespace(key=row.key, decision={'trace': {
             'erp_department': row.erp_department, 'online_rows': row.online_rows or []}})
         rows.append((row.id, batch, record_department(scope, batch)))
-    counts = Counter(row[2] for row in rows)
-    fixed_names = ['Tiktok一部', 'Tiktok五部', 'Tiktok十二部', 'Tiktok二十二部']
-    names_in_records = sorted(name for name in counts if name is not None and name not in fixed_names)
-    departments = [{'id': 'department:' + name, 'name': name, 'total': counts[name]}
-                   for name in fixed_names + names_in_records]
-    if None in counts:
-        departments.append({'id': 'unassigned', 'name': '待确认部门', 'total': counts[None]})
-    if department is not None and department not in {d['id'] for d in departments}:
-        raise ValueError('所选部门不存在或已没有记录，请重新打开页面选择部门')
-    selected = department if department is not None else departments[0]['id'] if departments else None
+    departments = []
+    selected = department
+    if view != 'seller':
+        counts = Counter(row[2] for row in rows)
+        fixed_names = ['Tiktok一部', 'Tiktok五部', 'Tiktok十二部', 'Tiktok二十二部']
+        names_in_records = sorted(name for name in counts if name is not None and name not in fixed_names)
+        departments = [{'id': 'department:' + name, 'name': name, 'total': counts[name]}
+                       for name in fixed_names + names_in_records]
+        if None in counts:
+            departments.append({'id': 'unassigned', 'name': '待确认部门', 'total': counts[None]})
+        if department is not None and department not in {d['id'] for d in departments}:
+            raise ValueError('所选部门不存在或已没有记录，请重新打开页面选择部门')
+        selected = department if department is not None else departments[0]['id']
     selected_rows = [row for row in rows if ('department:' + row[2] if row[2] is not None else 'unassigned') == selected]
     ownerships = {row.scope_key: row for row in session.scalars(select(Ownership))}
     names = dict(session.execute(select(UserAccount.id, UserAccount.display_name)).all())
@@ -415,19 +424,17 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
     # 详情按业务日先在 SQL 缩小商品和执行读取；历史归属扫描仅用于保留部门目录。
     # 摘要/目录仍读历史状态，保留历史人员、最新成功记录和原有统计口径。
     if view == 'detail':
-        dated_batches = select(Batch.id)
-        if mode is not None:
-            dated_batches = dated_batches.where(Batch.mode == mode)
-        if start is not None:
-            dated_batches = dated_batches.where(Batch.business_date >= start)
-        if end is not None:
-            dated_batches = dated_batches.where(Batch.business_date <= end)
-        light_query = light_query.where(Item.batch_id.in_(dated_batches))
+        light_query = light_query.where(Item.batch_id.in_(select(Batch.id).where(*batch_scope, *dates)))
     lightweight = {}
     selected_ids = {row[0] for row in selected_rows}
-    for row in session.execute(light_query):
-        if row.id not in selected_ids:
-            continue
+    if view == 'seller':
+        # 同部门同日的尝试仍需先合并；其他部门不必解码执行证据。
+        ids = list(selected_ids)
+        light_rows = (row for i in range(0, len(ids), 500)
+                      for row in session.execute(light_query.where(Item.id.in_(ids[i:i + 500]))))
+    else:
+        light_rows = (row for row in session.execute(light_query) if row.id in selected_ids)
+    for row in light_rows:
         batch = batches[row.batch_id]
         decision = {k: row._mapping[k] for k in ('current_actual', 'target_actual', 'upload_price', 'reason_code')}
         scope = SimpleNamespace(key=row.key, decision=decision | {'trace': {'erp_department': row.erp_department}},
@@ -455,19 +462,19 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
         if record['status'] == '已提价' or execution.get('state') in {'accepted', 'uploaded', 'verified'} or execution.get('submit_status') == 'accepted':
             return '已提价'
         return '不调价' if record['status'] == '不调价' else '待处理'
-    sellers = {}
-    for record in merged:
-        owner = record['seller']
-        ident = 'seller:' + owner['id'] if owner['id'] is not None else 'unassigned'
-        group = sellers.setdefault(ident, {'id': ident, 'name': owner['name'], 'assigned': owner['id'] is not None,
-            'total': 0, 'counts': {'已提价': 0, '待处理': 0, '不调价': 0}, 'latestPriced': None})
-        group['total'] += 1
-        record_status = display_status(record)
-        if record['business_date'] == today:
-            group['counts'][record_status] += 1
-        if record_status == '已提价' and group['latestPriced'] is None:
-            group['latestPriced'] = record['id']
     if view in {'summary', 'directory'}:
+        sellers = {}
+        for record in merged:
+            owner = record['seller']
+            ident = 'seller:' + owner['id'] if owner['id'] is not None else 'unassigned'
+            group = sellers.setdefault(ident, {'id': ident, 'name': owner['name'], 'assigned': owner['id'] is not None,
+                'total': 0, 'counts': {'已提价': 0, '待处理': 0, '不调价': 0}, 'latestPriced': None})
+            group['total'] += 1
+            record_status = display_status(record)
+            if record['business_date'] == today:
+                group['counts'][record_status] += 1
+            if record_status == '已提价' and group['latestPriced'] is None:
+                group['latestPriced'] = record['id']
         wanted = {g['latestPriced'] for g in sellers.values()} if view == 'summary' else set()
     else:
         scoped = [r for r in merged if
@@ -538,6 +545,15 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
             'counts': dict.fromkeys(('已提价', '待处理', '不调价'), 0) | dict(Counter(display_status(r) for r in today_records)),
             'unassigned_today': any(r['seller']['id'] is None for r in today_records),
             'business_date': today, 'updated_at': max((r['updated_at'] for r in merged), default=None)}
+    result = {
+        'department': selected, 'total': len(scoped),
+        'counts': dict(Counter(r['status'] for r in scoped)), 'display_counts': scope_counts, 'shops': scope_shops,
+        'matched_total': matched_total,
+        'next_offset': offset + len(items) if limit is not None and offset + len(items) < matched_total else None,
+        'items': items,
+    }
+    if view == 'seller':
+        return result
     for entry in departments:
         if entry['id'] == selected:
             entry['total'] = len(scoped)
@@ -552,11 +568,4 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
             scope_issues.append({'salesperson': source['salesperson'], 'department': source['department'],
                 'business_date': saved.business_date, 'capture_id': source['capture_id'],
                 'reason': '采集未完成，三天调价保护数量无法确认'})
-    return {
-        'scope_issues': scope_issues,
-        'departments': departments, 'department': selected, 'total': len(scoped),
-        'counts': dict(Counter(r['status'] for r in scoped)), 'display_counts': scope_counts, 'shops': scope_shops,
-        'matched_total': matched_total,
-        'next_offset': offset + len(items) if limit is not None and offset + len(items) < matched_total else None,
-        'items': items,
-    }
+    return result | {'scope_issues': scope_issues, 'departments': departments}

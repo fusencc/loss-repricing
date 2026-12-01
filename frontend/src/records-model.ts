@@ -38,8 +38,7 @@ export interface RecordItem {
     confirmed_at: string | null; effective_at: string | null; effective_time_source: string | null; updated_at: string } | null
 }
 export interface RecordData {
-  scope_issues: { salesperson: string; department: string; business_date: string; capture_id: string; reason: string }[]
-  departments: { id: string; name: string; total: number }[]; department: string | null
+  department: string | null
   total: number; shops: number; counts: Partial<Record<ItemStatus, number>>; items: RecordItem[]
   matched_total?: number; next_offset?: number | null; display_counts?: Partial<Record<RecordDisplayState, number>>
 }
@@ -265,12 +264,12 @@ export function stagePercentLabel(value: string | null | undefined): string {
 export type RecordStatusFilter = RecordDisplayState | '全部'
 
 export function filterRecordItems(items: RecordItem[], status: RecordStatusFilter, query: string): RecordItem[] {
-  const keyword = query.trim().toLocaleLowerCase()
+  const keyword = query.trim().toLowerCase()
   return items.filter(item => {
     if (status !== '全部' && recordStatusLabel(item) !== status) return false
     if (!keyword) return true
     const haystack = [item.key.sku, item.key.product_id, item.key.item_id,
-      item.shop_name, item.key.shop_id].filter(Boolean).join('\n').toLocaleLowerCase()
+      item.shop_name, item.key.shop_id].filter(Boolean).join('\n').toLowerCase()
     return haystack.includes(keyword)
   })
 }

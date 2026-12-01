@@ -84,7 +84,9 @@ def test_standalone_readonly_service_forwards_pagination_and_search(client, tmp_
     app = module['create_records_app'](tmp_path / 'records.db', tmp_path / 'bindings.json')
     params = dict(department='department:Tiktok一部', seller='seller:seller-1', start='2026-11-17', end='2026-11-17')
     with TestClient(app) as standalone:
+        params['view'] = 'seller'
         first = standalone.get('/api/records', params=params | {'limit': 10}).json()
+        assert 'departments' not in first
         assert len(first['items']) == 10 and first['next_offset'] == 10
         last = standalone.get('/api/records', params=params | {'limit': 10, 'offset': 20}).json()
         assert len(last['items']) == 6 and last['next_offset'] is None
