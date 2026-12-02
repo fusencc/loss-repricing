@@ -37,46 +37,41 @@ def _sheet(workbook, title, headers, rows):
         sheet.append(cells)
 
 
-def _records(factory, day):
+def _records(factory, day, job_key):
     from app.services.records import (combine_pricing_process, public_record, record_department,
                                       record_seller)
     with factory() as session:
         ownerships = {row.scope_key: row for row in session.scalars(select(Ownership))}
         names = dict(session.execute(select(UserAccount.id, UserAccount.display_name)).all())
         # 部门快照可达数 MB；每批只读一次，不能随每条商品重复传输、解码。
-        query = select(Batch).where(Batch.mode == 'live', Batch.business_date == day.isoformat())
-        rounds = {}
-        daily_keys = {void_job_key(day, hour): f'{hour:02d}:00 作废' for hour in VOID_HOURS}
-        daily_keys[f'daily:{day}'] = '常规早班'
-        jobs = session.scalars(select(Job).where(Job.dedupe_key.in_(daily_keys))).all()
-        for job in jobs:
-            ids = set(job.payload.get('department_batches', {}).values())
-            if job.batch_id:
-                ids.add(job.batch_id)
-            rounds.update(dict.fromkeys(ids, daily_keys[job.dedupe_key]))
-        if jobs:
-            query = query.where(Batch.id.in_(rounds))
+        job = session.scalar(select(Job).where(Job.dedupe_key == job_key))
+        if job is None or job.state != 'done':
+            raise ValueError(f'本轮尚无已完成任务：{job_key}')
+        batch_ids = set(job.payload.get('department_batches', {}).values())
+        if job.batch_id:
+            batch_ids.add(job.batch_id)
+        query = select(Batch).where(Batch.mode == 'live', Batch.business_date == day.isoformat(),
+                                    Batch.id.in_(batch_ids))
         batches = {batch.id: batch for batch in session.scalars(query)}
         rows = session.execute(select(Item, Execution)
             .outerjoin(Execution, Execution.item_id == Item.id)
             .where(Item.batch_id.in_(batches))
             .order_by(Item.updated_at.desc(), Item.id.desc()).execution_options(yield_per=100))
-        projected = {}
+        projected = []
         for item, execution in rows:
             batch = batches[item.batch_id]
             record = public_record(item, batch, execution, record_department(item, batch),
                                    record_seller(item, batch, ownerships, names))
             if record['synthetic']:
                 continue
-            record['round'] = rounds.get(item.batch_id, '')
-            projected.setdefault(record['round'], []).append(record)
-        return [row for group in projected.values() for row in combine_pricing_process(group)]
+            projected.append(record)
+        return combine_pricing_process(projected)
 
 
-def _save_book(config, day, sheets):
+def _save_book(config, day, filename, sheets):
     path = config.runtime_dir / 'morning-logs' / day.isoformat()
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    filename = path / f'{day.month}.{day.day}早上运行日志.xlsx'
+    filename = path / filename
     intent = filename.with_suffix('.publish-intent.json')
     if intent.exists():
         pending = json.loads(intent.read_text(encoding='utf-8'))
@@ -101,7 +96,7 @@ def _save_book(config, day, sheets):
     book = Workbook(write_only=True)
     for title, headers, rows in sheets:
         _sheet(book, title, headers, rows)
-    temporary = path / 'morning.tmp'
+    temporary = filename.with_suffix('.tmp')
     book.save(temporary)
     temporary.replace(filename)
     try:
@@ -111,8 +106,14 @@ def _save_book(config, day, sheets):
     return filename
 
 
-def save_morning_log(config, day, *, factory):
-    records = _records(factory, day)
+def save_morning_log(config, day, *, factory, void_hour=None):
+    if void_hour is None:
+        job_key, label, period = f'daily:{day}', '常规早班', '早上'
+    else:
+        job_key, label = void_job_key(day, void_hour), f'{void_hour:02d}:00 作废'
+        period = {11: '中午作废', 18: '晚上作废'}[void_hour]
+    filename = f'{day.month}.{day.day}{period}运行日志.xlsx'
+    records = _records(factory, day, job_key)
     details = []
     for record in records:
         key, decision = record['key'], record.get('decision') or {}
@@ -121,8 +122,8 @@ def save_morning_log(config, day, *, factory):
                         key['shop_id'], key['site'], key['warehouse'], record['status'],
                         format_decimal(decision.get('current_actual')), format_decimal(decision.get('target_actual')),
                         format_decimal(decision.get('upload_price')),
-                        (decision.get('trace') or {}).get('station_currency'), record['round'], record['reason']))
-    return _save_book(config, day, [('明细', DETAIL_HEADERS, details)])
+                        (decision.get('trace') or {}).get('station_currency'), label, record['reason']))
+    return _save_book(config, day, filename, [('明细', DETAIL_HEADERS, details)])
 
 
 def _dws(args, directory):
@@ -229,11 +230,13 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description='生成并发布早班提价明细日志')
     parser.add_argument('day', type=date.fromisoformat)
+    parser.add_argument('--void-hour', type=int, choices=VOID_HOURS, help='选择作废轮，默认选择常规早班')
     args = parser.parse_args(argv)
     config = get_settings()
     engine, factory = create_database(config.database_url)
     try:
-        publish_morning_log(config, save_morning_log(config, args.day, factory=factory))
+        filename = save_morning_log(config, args.day, factory=factory, void_hour=args.void_hour)
+        publish_morning_log(config, filename)
     except Exception as exc:
         parser.exit(1, f'完整明细写入失败（{type(exc).__name__}）\n')
     finally:

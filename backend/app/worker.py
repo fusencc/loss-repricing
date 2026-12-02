@@ -97,7 +97,7 @@ class Worker:
                         enqueue(self.factory, ERP_VOID_RUN, {'date': day, 'void_hour': hour}, void_job_key(day, hour))
             elif (local.hour, local.minute) >= (5, 30):
                 enqueue(self.factory, 'run', {'date': day}, f'daily:{day}')
-        # 同一工作簿只能有一个发布者；作废轮只留下持久待归档标记。
+        # 常规 worker 统一发布已完成轮次的工作簿。
         archive_due = not self.void_lane and now - self.last_archive_refresh >= 60
         archive_jobs = []
         if archive_due and service_config and service_config.ding_tk_morning_log_folder:
@@ -203,7 +203,8 @@ class Worker:
         with self.factory() as session:
             job = session.get(Job, job_id)
             day = date.fromisoformat(job.payload['date'])
-        error = self._publish_log(config, day)
+            void_hour = job.payload.get('void_hour')
+        error = self._publish_log(config, day, void_hour)
         with transaction(self.factory) as session:
             current = session.get(Job, job_id, with_for_update=True)
             current.error = error
@@ -212,11 +213,11 @@ class Worker:
         if error:
             self._alert('archive_failed', job_id, job_id=job_id)
 
-    def _publish_log(self, config, day):
+    def _publish_log(self, config, day, void_hour):
         from app.services.morning_log import publish_morning_log, save_morning_log
 
         try:
-            filename = save_morning_log(config, day, factory=self.factory)
+            filename = save_morning_log(config, day, factory=self.factory, void_hour=void_hour)
             publish_morning_log(config, filename)
         except Exception as exc:
             error_id = event('worker.morning_log_failed', exception=exc)

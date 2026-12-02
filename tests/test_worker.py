@@ -205,7 +205,8 @@ def test_former_roster_day_uses_regular_schedule_and_batch(tmp_path, monkeypatch
                               ding_tk_morning_log_folder='test')
     update_settings(factory, {'schedule_enabled': True})
     written_days = []
-    def write_log(worker, config, day):
+    def write_log(worker, config, day, void_hour):
+        assert void_hour is None
         assert service.calls == 1
         written_days.append(day.isoformat())
     monkeypatch.setattr(Worker, '_publish_log', write_log)

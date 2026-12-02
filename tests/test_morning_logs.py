@@ -46,8 +46,19 @@ def setup_log(tmp_path):
     return engine, factory, config
 
 
-def test_detail_log_labels_round_and_regenerates_after_upload_acceptance(tmp_path):
+def setup_completed_log(tmp_path):
+    from app.models import Job
+    from app.services.store import enqueue
     engine, factory, config = setup_log(tmp_path)
+    job_id = enqueue(factory, 'run', {'date': str(DAY)}, f'daily:{DAY}')
+    with factory.begin() as session:
+        job = session.get(Job, job_id)
+        job.state, job.batch_id = 'done', 'batch'
+    return engine, factory, config
+
+
+def test_detail_log_labels_round_and_regenerates_after_upload_acceptance(tmp_path):
+    engine, factory, config = setup_completed_log(tmp_path)
     path = morning_log.save_morning_log(config, DAY, factory=factory)
     with closing(load_workbook(path)) as book:
         rows = list(book['明细'].values)
@@ -71,7 +82,7 @@ def test_detail_log_labels_round_and_regenerates_after_upload_acceptance(tmp_pat
 
 
 def test_damaged_content_cache_does_not_block_workbook(tmp_path):
-    engine, factory, config = setup_log(tmp_path)
+    engine, factory, config = setup_completed_log(tmp_path)
     path = morning_log.save_morning_log(config, DAY, factory=factory)
     path.with_suffix('.content.json').write_bytes(b'\xff')
     with factory.begin() as session:
@@ -180,7 +191,7 @@ def test_publisher_uses_own_folder_and_numeric_parent(tmp_path, monkeypatch):
 
 def test_unknown_upload_keeps_original_workbook_when_records_change(tmp_path):
     from hashlib import sha256
-    engine, factory, config = setup_log(tmp_path)
+    engine, factory, config = setup_completed_log(tmp_path)
     path = morning_log.save_morning_log(config, DAY, factory=factory)
     original = path.read_bytes()
     path.with_suffix('.publish-intent.json').write_text(json.dumps({
@@ -218,7 +229,7 @@ def test_cross_day_readback_does_not_republish_finished_logs(tmp_path, monkeypat
 
 
 def test_cli_reports_own_log_publish_failure(tmp_path, monkeypatch):
-    engine, factory, config = setup_log(tmp_path)
+    engine, factory, config = setup_completed_log(tmp_path)
     monkeypatch.setattr('app.config.get_settings', lambda: config)
     monkeypatch.setattr('app.db.create_database', lambda *_: (engine, factory))
     calls = []
@@ -292,7 +303,7 @@ def test_historical_log_failure_is_retried_after_worker_restart(tmp_path, monkey
     engine.dispose()
 
 
-def test_overlapped_archives_recover_into_one_day_without_merging_rounds(tmp_path, monkeypatch):
+def test_each_completed_round_publishes_its_own_workbook_after_restart(tmp_path, monkeypatch):
     from datetime import datetime, time
     from types import SimpleNamespace
     from sqlalchemy import select
@@ -341,15 +352,16 @@ def test_overlapped_archives_recover_into_one_day_without_merging_rounds(tmp_pat
                                           'department_batches': {'Tiktok十二部': 'void'}}
     restarted = Worker(factory, service)
     restarted.tick(now + 122)
-    assert len(files) == 2 and files[0][0] == files[1][0]
-    assert sorted(files[1][1]) == sorted(files[0][1] + [('SKU-0', '11:00 作废')])
+    assert files[0][0] == '11.25早上运行日志.xlsx'
+    assert files[1:] == [('11.25中午作废运行日志.xlsx', [('SKU-0', '11:00 作废')])]
     with factory.begin() as session:
         job = session.get(Job, evening)
         job.state, job.payload = 'done', {**job.payload, 'archive_pending': True,
                                           'department_batches': {'Tiktok十二部': 'evening'}}
     restarted.tick(now + 12 * 3600)
     assert len(files) == 3
-    assert sorted(files[2][1]) == sorted(files[1][1] + [('SKU-0', '18:00 作废')])
+    assert files[2] == ('11.25晚上作废运行日志.xlsx', [('SKU-0', '18:00 作废')])
+    assert {path.name for path in (tmp_path / 'morning-logs' / str(DAY)).glob('*.xlsx')} == {name for name, _ in files}
     with factory() as session:
         assert all(not job.payload.get('archive_pending') for job in session.scalars(select(Job)))
     engine.dispose()
