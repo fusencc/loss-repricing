@@ -16,7 +16,7 @@ from app.models import Batch, Execution, Item, Job, Ownership, UserAccount
 from app.services.decimal_display import format_decimal
 from app.services.erp_capture_store import write_json
 from app.services.store import stamp, BEIJING
-from app.services.void_schedule import VOID_HOURS, void_job_key
+from app.services.void_schedule import void_job_key
 
 logger = logging.getLogger(__name__)
 
@@ -106,12 +106,14 @@ def _save_book(config, day, filename, sheets):
     return filename
 
 
-def save_morning_log(config, day, *, factory, void_hour=None):
-    if void_hour is None:
-        job_key, label, period = f'daily:{day}', '常规早班', '早上'
-    else:
-        job_key, label = void_job_key(day, void_hour), f'{void_hour:02d}:00 作废'
-        period = {11: '中午作废', 18: '晚上作废'}[void_hour]
+def save_morning_log(config, day, *, factory, job_key=None):
+    job_key = job_key or f'daily:{day}'
+    label, period = {
+        f'daily:{day}': ('常规早班', '早上'),
+        void_job_key(day): ('早班作废', '早上作废'),
+        f'daily-void:{day}:1100': ('11:00 作废', '中午作废'),
+        f'daily-void:{day}:1800': ('18:00 作废', '晚上作废'),
+    }[job_key]
     filename = f'{day.month}.{day.day}{period}运行日志.xlsx'
     records = _records(factory, day, job_key)
     details = []
@@ -230,12 +232,12 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description='生成并发布早班提价明细日志')
     parser.add_argument('day', type=date.fromisoformat)
-    parser.add_argument('--void-hour', type=int, choices=VOID_HOURS, help='选择作废轮，默认选择常规早班')
+    parser.add_argument('--void', action='store_true', help='选择作废轮，默认选择常规早班')
     args = parser.parse_args(argv)
     config = get_settings()
     engine, factory = create_database(config.database_url)
     try:
-        filename = save_morning_log(config, args.day, factory=factory, void_hour=args.void_hour)
+        filename = save_morning_log(config, args.day, factory=factory, job_key=void_job_key(args.day) if args.void else None)
         publish_morning_log(config, filename)
     except Exception as exc:
         parser.exit(1, f'完整明细写入失败（{type(exc).__name__}）\n')

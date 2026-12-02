@@ -11,7 +11,7 @@ from app.models import Batch, Job
 from app.observability import event
 from app.services.erp_workflow import run_workflow
 from app.services import operation_alerts, void_schedule
-from app.services.store import ERP_DEPARTMENT_RUN, ERP_VOID_RUN, department_batch_key
+from app.services.store import ERP_DEPARTMENT_RUN, ERP_VOID_RUN, department_batch_key, enqueue
 
 
 def run_daily_departments(service, job, day):
@@ -61,13 +61,14 @@ def run_daily_departments(service, job, day):
     def collect_departments(ready):
         capture_options = {}
         if round_kind == 'void':
-            hour = job.payload['void_hour']
-            capture_options['void_window'] = void_schedule.void_window(day, hour)
+            capture_options['void_window'] = void_schedule.void_window(day)
             capture_options['previous_orders'] = lambda: void_schedule.earlier_round_orders(
-                service.factory, config.runtime_dir, day, hour)
-        if job.dedupe_key in (f'daily:{day}', void_schedule.void_job_key(day, void_schedule.VOID_HOURS[0])):
+                service.factory, config.runtime_dir, day)
+        elif job.dedupe_key == f'daily:{day}':
             capture_options['on_candidate_orders'] = lambda ids: void_schedule.record_round_orders(
                 config.runtime_dir, job, ids)
+            capture_options['on_erp_collected'] = lambda: enqueue(
+                service.factory, ERP_VOID_RUN, {'date': day.isoformat()}, void_schedule.void_job_key(day))
         result = run_workflow(config.model_copy(update={'live_submit_enabled': False}),
                               on_department=ready, departments_to_collect=collect,
                               business_date=day, round_kind=round_kind,

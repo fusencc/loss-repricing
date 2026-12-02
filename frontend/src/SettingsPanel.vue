@@ -59,7 +59,7 @@ async function save() {
           <el-switch v-model="form.autonomous_enabled" aria-labelledby="autonomous-label" />
         </div>
         <div class="setting-line">
-          <div><strong id="schedule-label">开启定时检查</strong><p>每天北京时间 05:30 起处理亏损和禁止发货订单。正式环境另在 11:00 处理前一天 11:00 至当天 11:00 的新增作废订单，按订单号扣除当天早班已采到的订单。来源暂不可用时，5 分钟后重试。</p></div>
+          <div><strong id="schedule-label">开启定时检查</strong><p>每天北京时间 05:00 起处理亏损和禁止发货订单。正式环境在两类订单的 ERP 数据采集完后启动作废轮，按作废时间取前一自然日全天的订单，并扣除早班已采到的订单号。来源暂不可用时，5 分钟后重试。</p></div>
           <el-switch v-model="form.schedule_enabled" aria-labelledby="schedule-label" />
         </div>
         <div class="settings-fields">

@@ -10,7 +10,6 @@ from app.models import Job, WorkerLease
 from app.services.store import BEIJING, ERP_DEPARTMENT_RUN, ERP_VOID_RUN, claim_job, enqueue, settings_value, stamp, utcnow
 from app.services.operation_alerts import enqueue_operation_alert
 from app.services.scheduled_departments import run_daily_departments
-from app.services.void_schedule import VOID_HOURS, void_job_key
 from app.adapters.base import SourceUnavailable
 from app.observability import bind_context, bind_sink, event, get_sink
 
@@ -90,13 +89,8 @@ class Worker:
         local = datetime.fromtimestamp(now, timezone.utc).astimezone(BEIJING)
         service_config = getattr(self.service, "config", None)
         day = local.date().isoformat()
-        if config['schedule_enabled']:
-            if self.void_lane:
-                for hour in VOID_HOURS:
-                    if local.hour >= hour:
-                        enqueue(self.factory, ERP_VOID_RUN, {'date': day, 'void_hour': hour}, void_job_key(day, hour))
-            elif (local.hour, local.minute) >= (5, 30):
-                enqueue(self.factory, 'run', {'date': day}, f'daily:{day}')
+        if not self.void_lane and config['schedule_enabled'] and local.hour >= 5:
+            enqueue(self.factory, 'run', {'date': day}, f'daily:{day}')
         # 常规 worker 统一发布已完成轮次的工作簿。
         archive_due = not self.void_lane and now - self.last_archive_refresh >= 60
         archive_jobs = []
@@ -203,8 +197,8 @@ class Worker:
         with self.factory() as session:
             job = session.get(Job, job_id)
             day = date.fromisoformat(job.payload['date'])
-            void_hour = job.payload.get('void_hour')
-        error = self._publish_log(config, day, void_hour)
+            job_key = job.dedupe_key
+        error = self._publish_log(config, day, job_key)
         with transaction(self.factory) as session:
             current = session.get(Job, job_id, with_for_update=True)
             current.error = error
@@ -213,11 +207,11 @@ class Worker:
         if error:
             self._alert('archive_failed', job_id, job_id=job_id)
 
-    def _publish_log(self, config, day, void_hour):
+    def _publish_log(self, config, day, job_key):
         from app.services.morning_log import publish_morning_log, save_morning_log
 
         try:
-            filename = save_morning_log(config, day, factory=self.factory, void_hour=void_hour)
+            filename = save_morning_log(config, day, factory=self.factory, job_key=job_key)
             publish_morning_log(config, filename)
         except Exception as exc:
             error_id = event('worker.morning_log_failed', exception=exc)

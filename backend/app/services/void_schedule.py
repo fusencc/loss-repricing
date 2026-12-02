@@ -8,18 +8,15 @@ from sqlalchemy import select
 from app.adapters.base import SourceUnavailable
 from app.models import Job
 from app.services.erp_capture_store import load_capture, write_json
-
 from app.services.store import BEIJING
 
-VOID_HOURS = (11,)
+
+def void_job_key(day):
+    return f'daily-void:{day}'
 
 
-def void_job_key(day, hour):
-    return f'daily-void:{day}:{hour:02d}00'
-
-
-def void_window(day: date, hour: int) -> tuple[datetime, datetime]:
-    end = datetime.combine(day, time(hour), BEIJING)
+def void_window(day: date) -> tuple[datetime, datetime]:
+    end = datetime.combine(day, time.min, BEIJING)
     return end - timedelta(days=1), end
 
 
@@ -47,15 +44,13 @@ def record_round_orders(runtime_dir, job, order_ids):
     write_json(_orders_file(runtime_dir, job), sorted(seen))
 
 
-def earlier_round_orders(factory, runtime_dir, day, hour):
-    keys = [f'daily:{day}', *(void_job_key(day, h) for h in VOID_HOURS if h < hour)]
+def earlier_round_orders(factory, runtime_dir, day):
     with factory() as session:
-        jobs = session.scalars(select(Job).where(Job.dedupe_key.in_(keys))).all()
-    seen = set()
-    for job in jobs:
+        job = session.scalar(select(Job).where(Job.dedupe_key == f'daily:{day}'))
+    if job is not None:
         orders = _observed_orders(runtime_dir, job)
         if orders is not None:
-            seen.update(orders)
-        elif job.state in ('queued', 'running'):
-            raise SourceUnavailable('较早轮次的订单名单尚未采集，稍后按订单号去重')
-    return seen
+            return orders
+        if job.state in ('queued', 'running'):
+            raise SourceUnavailable('常规早班订单名单尚未采集，稍后按订单号去重')
+    return set()

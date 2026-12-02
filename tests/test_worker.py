@@ -42,11 +42,11 @@ def test_job_completes_and_schedule_creates_only_one_daily_job(tmp_path):
     engine.dispose()
 
 
-def test_schedule_starts_at_beijing_five_thirty(tmp_path):
+def test_schedule_starts_at_beijing_five(tmp_path):
     engine, factory, service = setup(tmp_path)
     update_settings(factory, {"schedule_enabled": True})
     worker = Worker(factory, service)
-    before = datetime(2026, 11, 4, 21, 29, 59, tzinfo=timezone.utc).timestamp()
+    before = datetime(2026, 11, 4, 20, 59, 59, tzinfo=timezone.utc).timestamp()
     worker.tick(before)
     assert service.calls == 0
     with factory() as session:
@@ -61,11 +61,11 @@ def test_schedule_starts_at_beijing_five_thirty(tmp_path):
     engine.dispose()
 
 
-def test_schedule_disabled_at_beijing_five_thirty(tmp_path):
+def test_schedule_disabled_at_beijing_five(tmp_path):
     engine, factory, service = setup(tmp_path)
     update_settings(factory, {"schedule_enabled": False})
     worker = Worker(factory, service)
-    worker.tick(datetime(2026, 11, 4, 21, 30, tzinfo=timezone.utc).timestamp())
+    worker.tick(datetime(2026, 11, 4, 21, 0, tzinfo=timezone.utc).timestamp())
     assert service.calls == 0
     with factory() as session:
         assert session.query(Job).count() == 0
@@ -205,8 +205,8 @@ def test_former_roster_day_uses_regular_schedule_and_batch(tmp_path, monkeypatch
                               ding_tk_morning_log_folder='test')
     update_settings(factory, {'schedule_enabled': True})
     written_days = []
-    def write_log(worker, config, day, void_hour):
-        assert void_hour is None
+    def write_log(worker, config, day, job_key):
+        assert job_key == f'daily:{day}'
         assert service.calls == 1
         written_days.append(day.isoformat())
     monkeypatch.setattr(Worker, '_publish_log', write_log)

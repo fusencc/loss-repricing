@@ -314,7 +314,7 @@ def test_each_completed_round_publishes_its_own_workbook_after_restart(tmp_path,
     engine, factory, config = setup_log(tmp_path)
     config.ding_tk_morning_log_folder = 'test-folder'
     now = datetime.combine(DAY, time(6), BEIJING).timestamp()
-    void = enqueue(factory, ERP_VOID_RUN, {'date': str(DAY), 'void_hour': 11}, f'daily-void:{DAY}:1100')
+    void = enqueue(factory, ERP_VOID_RUN, {'date': str(DAY)}, f'daily-void:{DAY}')
     evening = enqueue(factory, ERP_VOID_RUN, {'date': str(DAY), 'void_hour': 18}, f'daily-void:{DAY}:1800')
     regular = enqueue(factory, 'run', {'date': str(DAY)}, f'daily:{DAY}')
     with factory.begin() as session:
@@ -353,7 +353,7 @@ def test_each_completed_round_publishes_its_own_workbook_after_restart(tmp_path,
     restarted = Worker(factory, service)
     restarted.tick(now + 122)
     assert files[0][0] == '11.25早上运行日志.xlsx'
-    assert files[1:] == [('11.25中午作废运行日志.xlsx', [('SKU-0', '11:00 作废')])]
+    assert files[1:] == [('11.25早上作废运行日志.xlsx', [('SKU-0', '早班作废')])]
     with factory.begin() as session:
         job = session.get(Job, evening)
         job.state, job.payload = 'done', {**job.payload, 'archive_pending': True,

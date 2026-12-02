@@ -27,7 +27,7 @@ def at(hour, minute=0):
     return datetime.combine(DAY, time(hour, minute), BEIJING).timestamp()
 
 
-def test_void_worker_starts_while_regular_capture_is_still_running(tmp_path, monkeypatch):
+def test_void_worker_starts_after_regular_erp_collection_while_pricing_can_continue(tmp_path, monkeypatch):
     engine, factory, service = setup(tmp_path)
     service.factory = factory
     service.config = Settings(_env_file=None, runtime_dir=tmp_path, live_submit_enabled=False)
@@ -35,9 +35,10 @@ def test_void_worker_starts_while_regular_capture_is_still_running(tmp_path, mon
     update_settings(factory, {'schedule_enabled': True})
     department_name = 'Tiktok一部'
     started = {kind: Event() for kind in ('void', 'regular')}
+    erp_collected = Event()
     finish = Event()
     stop = Event()
-    clock = [at(5, 30)]
+    clock = [at(5)]
     calls = []
     warnings = []
     # Replace only the worker's clock, not SQLAlchemy's or threading's clock.
@@ -46,18 +47,24 @@ def test_void_worker_starts_while_regular_capture_is_still_running(tmp_path, mon
     monkeypatch.setattr(erp_department_pricing, 'load_department_batch', lambda *a: None)
 
     def capture(config, *, round_kind, business_date, void_directory, departments_to_collect,
-                on_department, on_sample_warning, void_window=None, previous_orders=None, on_candidate_orders=None):
+                on_department, on_sample_warning, void_window=None, previous_orders=None, on_candidate_orders=None,
+                on_erp_collected=None):
         assert business_date == DAY and void_directory == tmp_path / 'erp-void-exports'
         assert departments_to_collect == (department_name,)
         assert not config.live_submit_enabled
-        on_candidate_orders({round_kind})
         if round_kind == 'void':
             assert previous_orders() == {'regular'}
             assert [point.isoformat() for point in void_window] == [
-                '2026-11-30T11:00:00+08:00', '2026-12-01T11:00:00+08:00']
+                '2026-11-30T00:00:00+08:00', '2026-12-01T00:00:00+08:00']
         calls.append((round_kind, clock[0]))
         on_sample_warning('empty', '2026-11-30')
+        if round_kind == 'regular':
+            on_candidate_orders({round_kind})
         started[round_kind].set()
+        if round_kind == 'regular':
+            assert erp_collected.wait(10)
+            on_erp_collected()
+            on_erp_collected()  # A repeated capture must reuse the day's void job.
         assert finish.wait(10)
         on_department({'department': department_name, 'status': 'completed'})
         return {'group_capture_id': round_kind}
@@ -74,19 +81,21 @@ def test_void_worker_starts_while_regular_capture_is_still_running(tmp_path, mon
             running = pool.submit(Worker(factory, service).run_forever, 0.01, stop=stop)
             try:
                 assert started['regular'].wait(5)
+                with factory() as session:
+                    assert session.scalar(select(Job.id).where(Job.kind == ERP_VOID_RUN)) is None
                 assert not started['void'].is_set()
-                clock[0] = at(11)
+                erp_collected.set()
                 assert started['void'].wait(5)
                 with factory() as session:
                     jobs = list(session.scalars(select(Job)))
-                    assert {j.dedupe_key for j in jobs} == {f'daily:{DAY}', f'daily-void:{DAY}:1100'}
+                    assert {j.dedupe_key for j in jobs} == {f'daily:{DAY}', f'daily-void:{DAY}'}
                     assert all(j.state == 'running' for j in jobs)
                     assert len({j.owner for j in jobs}) == 2
             finally:
                 stop.set()
                 finish.set()
             running.result(timeout=10)
-        assert calls == [('regular', at(5, 30)), ('void', at(11))]
+        assert calls == [('regular', at(5)), ('void', at(5))]
         assert warnings == [(DAY, 'empty', '2026-11-30', k) for k in ('run', ERP_VOID_RUN)]
         with factory() as session:
             jobs = list(session.scalars(select(Job)))
@@ -97,8 +106,8 @@ def test_void_worker_starts_while_regular_capture_is_still_running(tmp_path, mon
 
 
 @pytest.mark.parametrize('mode,enabled,hour', [('file', True, 18), ('demo', True, 18), ('live', False, 18),
-                                                ('live', True, 4), ('live', True, 10)])
-def test_void_lane_only_schedules_enabled_live_rounds_from_eleven(tmp_path, mode, enabled, hour):
+                                                ('live', True, 4), ('live', True, 18)])
+def test_void_lane_does_not_start_without_regular_capture(tmp_path, mode, enabled, hour):
     engine, factory, service = setup(tmp_path)
     service.adapter = SimpleNamespace(mode=mode)
     update_settings(factory, {'schedule_enabled': enabled})
@@ -133,7 +142,7 @@ def test_void_restart_resumes_its_own_batch_and_regular_shares_target_guard(depa
     service, factory, prepared, transport, _, submitted = department
     day = prepared.day
     now = datetime.combine(day, time(18, 5), BEIJING).timestamp()
-    void_id = enqueue(factory, ERP_VOID_RUN, {'date': str(day), 'void_hour': 11}, f'daily-void:{day}:1100')
+    void_id = enqueue(factory, ERP_VOID_RUN, {'date': str(day)}, f'daily-void:{day}')
     evening_id = enqueue(factory, ERP_VOID_RUN, {'date': str(day), 'void_hour': 18}, f'daily-void:{day}:1800')
     regular_id = enqueue(factory, 'run', {'date': str(day)}, f'daily:{day}')
     monkeypatch.setattr(scheduled_departments, 'ERP_DEPARTMENTS', (prepared.department,))
@@ -185,26 +194,6 @@ def test_void_retry_across_midnight_is_cancelled_without_collection(tmp_path):
     engine.dispose()
 
 
-@pytest.mark.parametrize('ticks', [(at(4), at(11)-1, at(11), at(18)-1, at(18)), (at(19), at(19)+5)])
-def test_void_slots_are_caught_up_once_per_day(tmp_path, monkeypatch, ticks):
-    engine, factory, service = setup(tmp_path)
-    service.adapter = SimpleNamespace(mode='live')
-    update_settings(factory, {'schedule_enabled': True})
-    calls = []
-    monkeypatch.setattr(worker_module, 'run_daily_departments',
-                        lambda service, job, day: calls.append((job.dedupe_key, job.payload['void_hour'])))
-    worker = Worker(factory, service, void_lane=True)
-    for tick in (*ticks, at(20)):
-        worker.tick(tick)
-        assert len(calls) == int(tick >= at(11))
-    assert calls == [(f'daily-void:{DAY}:1100', 11)]
-    with factory() as session:
-        assert session.scalar(select(Job).where(Job.dedupe_key == f'daily-void:{DAY}:1800')) is None
-    with factory() as session:
-        assert all(job.state == 'done' for job in session.scalars(select(Job)))
-    engine.dispose()
-
-
 def test_void_dedup_uses_all_morning_attempts_and_only_same_day_scheduled_jobs(tmp_path):
     from app.adapters.base import SourceUnavailable
     from app.services.void_schedule import earlier_round_orders, record_round_orders
@@ -223,11 +212,11 @@ def test_void_dedup_uses_all_morning_attempts_and_only_same_day_scheduled_jobs(t
         add('manual', ['manual'])
         morning = add(f'daily:{DAY}', None)
         with pytest.raises(SourceUnavailable):
-            earlier_round_orders(factory, tmp_path, DAY, 11)
+            earlier_round_orders(factory, tmp_path, DAY)
         record_round_orders(tmp_path, morning, ['M1'])
         record_round_orders(tmp_path, morning, ['M2'])
-        assert earlier_round_orders(factory, tmp_path, DAY, 11) == {'M1', 'M2'}
-        add(f'daily-void:{DAY}:1100', ['M1', 'N'])
-        assert earlier_round_orders(factory, tmp_path, DAY, 18) == {'M1', 'M2', 'N'}
+        assert earlier_round_orders(factory, tmp_path, DAY) == {'M1', 'M2'}
+        add(f'daily-void:{DAY}', ['M1', 'N'])
+        assert earlier_round_orders(factory, tmp_path, DAY) == {'M1', 'M2'}
     finally:
         engine.dispose()

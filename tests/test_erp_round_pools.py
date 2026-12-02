@@ -160,8 +160,8 @@ def test_daily_void_finance_deduplicates_orders_seen_by_earlier_scheduled_rounds
     update_settings(factory, {'schedule_enabled': True})
 
     def void_list(settings, window, departments, session, directory, **kwargs):
-        assert window[0].isoformat() == '2026-11-30T11:00:00+08:00'
-        assert window[1].isoformat() == '2026-12-01T11:00:00+08:00'
+        assert window[0].isoformat() == '2026-11-30T00:00:00+08:00'
+        assert window[1].isoformat() == '2026-12-01T00:00:00+08:00'
         ids = {'early', 'noon', 'sample', 'profitable'}
         return ids, {dept: {'status': 'complete', 'order_ids': sorted(ids),
                             'nonnegative_order_ids': ['profitable']}}
@@ -177,17 +177,17 @@ def test_daily_void_finance_deduplicates_orders_seen_by_earlier_scheduled_rounds
     monkeypatch.setattr(erp_workflow, '_prepare_evaluation', lambda *a, **k: lambda: {'status': 'completed', 'ready_prices': 0})
     regular, void = Worker(factory, service), Worker(factory, service, void_lane=True)
     try:
-        for worker, hour, wanted in ((regular, 6, ['early']), (void, 11, ['noon']), (void, 18, [])):
+        for worker, hour, wanted in ((regular, 5, ['early']), (void, 5, ['noon']), (void, 18, [])):
             erp.batches.clear()
             worker.tick(datetime.combine(day, time(hour), BEIJING).timestamp())
             assert erp.batches == ([wanted] if wanted else [])
             for manifest in (tmp_path / 'erp-workflows').glob('*/result.json'):
                 summary = json.loads(manifest.read_text())
                 assert summary['tk_sample_list_count'] == 2 and summary['tk_sample_orders'] == 1
-            if hour == 11:
-                archived_orders = [json.loads(path.read_text()) for path in (tmp_path / 'erp-round-orders').glob('*.json')]
-                assert any('profitable' in orders for orders in archived_orders)
-            if hour == 6 and from_saved_capture:
+            if wanted == ['noon']:
+                archive, = (tmp_path / 'erp-workflows').glob('*/void-orders.json')
+                assert 'profitable' in json.loads(archive.read_text())['order_ids']
+            if worker is regular and from_saved_capture:
                 # 已有早班可从其原始采集归档读取，即使只持有采集编号。
                 path, = (tmp_path / 'erp-round-orders').glob('*.json')
                 path.unlink()

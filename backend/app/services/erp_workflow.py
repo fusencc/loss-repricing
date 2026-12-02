@@ -56,7 +56,8 @@ def filter_candidate_history(settings, targets, *, client=None, auth=None):
 
 def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, progress=None, on_department=None,
                  departments_to_collect=None, business_date=None, void_directory=None, round_kind='regular',
-                 on_sample_warning=None, void_window=None, on_candidate_orders=None, previous_orders=None):
+                 on_sample_warning=None, void_window=None, on_candidate_orders=None, previous_orders=None,
+                 on_erp_collected=None):
     """按轮次采集作废或四来源订单，共用部门算价流程；指定采集编号时回放。"""
     if departments_to_collect is None:
         departments_to_collect = ERP_DEPARTMENTS
@@ -108,7 +109,6 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                 void_orders, void_reports = capture_void_departments(
                     settings, void_window, departments_to_collect, web_session, void_root, progress=progress)
                 duplicates = void_orders.intersection(previous_orders()) if previous_orders else set()
-                # 保留整轮作废名单供晚班去重，仅收窄财务导出的范围。
                 nonnegative, needs_finance = set(), set()
                 for report in void_reports.values():
                     known_nonnegative = set(report.get('nonnegative_order_ids', ()))
@@ -161,6 +161,9 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
         except Exception as error:
             summary.update(_workflow_failure(error))
             return summary
+
+        if on_erp_collected:
+            on_erp_collected()
 
         if pending and daily_fees and not daily_fees['raw']['shops']:
             try:

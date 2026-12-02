@@ -163,8 +163,8 @@ def test_adjacent_void_exports_split_cutoffs_and_resume_only_their_own_checkpoin
     settings = Settings(_env_file=None, runtime_dir=tmp_path)
     dept = 'Tiktok一部'
     orders = [
-        ('before', '2026-11-30 10:59:59'), ('overnight', '2026-11-30 11:00:00'),
-        ('morning', '2026-12-01 10:59:59.999'), ('midday', '2026-12-01 11:00:00'),
+        ('before', '2026-11-29 23:59:59'), ('overnight', '2026-11-30 00:00:00'),
+        ('morning', '2026-11-30 23:59:59.999'), ('midday', '2026-12-01 00:00:00'),
         ('afternoon', datetime(2026, 12, 1, 17, 59, 59)), ('evening', '2026-12-01 18:00:00'),
         ('next-day', '2026-12-02 00:00:00'), ('invalid', 'invalid'),
     ]
@@ -180,10 +180,10 @@ def test_adjacent_void_exports_split_cutoffs_and_resume_only_their_own_checkpoin
     from datetime import date
     from app.services.void_schedule import void_window
 
-    windows = [void_window(date(2026, 12, day), 11) for day in (1, 2)]
-    expected = [{'overnight', 'morning'}, {'midday', 'afternoon', 'evening', 'next-day'}]
+    windows = [void_window(date(2026, 12, day)) for day in (1, 2)]
+    expected = [{'overnight', 'morning'}, {'midday', 'afternoon', 'evening'}]
     for window, wanted in zip(windows, expected):
         collect = lambda: void.capture_void_departments(settings, window, [dept], (post, lambda _: workbook), tmp_path)
         assert collect()[0] == wanted
         assert collect()[0] == wanted
-    assert requests == [('2026-11-30', '2026-12-01'), ('2026-12-01', '2026-12-02')]
+    assert requests == [('2026-11-30', '2026-11-30'), ('2026-12-01', '2026-12-01')]
