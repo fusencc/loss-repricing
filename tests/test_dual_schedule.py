@@ -54,7 +54,7 @@ def test_void_worker_starts_while_regular_capture_is_still_running(tmp_path, mon
         if round_kind == 'void':
             assert previous_orders() == {'regular'}
             assert [point.isoformat() for point in void_window] == [
-                '2026-11-30T18:00:00+08:00', '2026-12-01T11:00:00+08:00']
+                '2026-11-30T11:00:00+08:00', '2026-12-01T11:00:00+08:00']
         calls.append((round_kind, clock[0]))
         on_sample_warning('empty', '2026-11-30')
         started[round_kind].set()
@@ -196,8 +196,10 @@ def test_void_slots_are_caught_up_once_per_day(tmp_path, monkeypatch, ticks):
     worker = Worker(factory, service, void_lane=True)
     for tick in (*ticks, at(20)):
         worker.tick(tick)
-        assert len(calls) <= int(tick >= at(11)) + int(tick >= at(18))
-    assert calls == [(f'daily-void:{DAY}:1100', 11), (f'daily-void:{DAY}:1800', 18)]
+        assert len(calls) == int(tick >= at(11))
+    assert calls == [(f'daily-void:{DAY}:1100', 11)]
+    with factory() as session:
+        assert session.scalar(select(Job).where(Job.dedupe_key == f'daily-void:{DAY}:1800')) is None
     with factory() as session:
         assert all(job.state == 'done' for job in session.scalars(select(Job)))
     engine.dispose()

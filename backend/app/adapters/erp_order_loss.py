@@ -7,7 +7,6 @@
 from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-import json
 import re
 
 from app.adapters.erp_export_mapping import SUPPORTED_SITES, _product_ids, _text
@@ -32,8 +31,8 @@ REASONS = {
     'unreviewed_order_attribute':'订单属性不在已核对的正常业务范围',
     'invalid_order_quantity':'原生明细数量缺失、无效或非正数',
     'order_quantity_mismatch':'原生明细总件数未与财务SKU显示数量对齐',
-    'ambiguous_online_mapping':'同店同站同仓配匹配到多个在线商品，未选择其中一个',
-    'missing_same_warehouse_online_mapping':'缺少可核对的同店同站同仓配在线商品',
+    'ambiguous_online_mapping':'同店同站匹配到多个在线商品，未选择其中一个',
+    'missing_same_warehouse_online_mapping':'缺少可核对的同店同站在线商品',
 }
 
 
@@ -65,40 +64,6 @@ def _bound(capture, source, schema):
     day = captured.astimezone(BEIJING).date()
     if start.astimezone(BEIJING).date() != day or end.astimezone(BEIJING).date() != day:
         raise ValueError('原生明细/销售来源跨业务日')
-
-
-def _warehouse_matches(variant, warehouse):
-    raw_stock = variant.get('overseasStockSum')
-    try:
-        stock = None if raw_stock in (None, '') else _number(raw_stock)
-    except ValueError:
-        return False
-    # 2026-11-25：库存明确为零即按直发核对，ERP 与销售默认仓名可不同。
-    if stock == 0:
-        return True
-    if stock is not None and stock < 0:
-        return False
-    text = variant.get('overseasStockWarehouseInfo')
-    if isinstance(text, str):
-        try:
-            rows = json.loads(text, parse_float=Decimal)
-        except ValueError:
-            return False
-        if not isinstance(rows, list):
-            return False
-        matches = []
-        for row in rows:
-            if not isinstance(row, dict) or row.get('overseasWarehouses') != [warehouse]:
-                continue
-            try:
-                if _number(row.get('quantity')) > 0:
-                    matches.append(row)
-            except ValueError:
-                continue
-        if len(matches) == 1:
-            return True
-    # 库存未知时保留原直发核验，不能把缺值当成已证实为零。
-    return stock is None and variant.get('warehousename') == warehouse
 
 
 def prepare_order_losses(capture, native, sales=None, *, order_headers=None):
@@ -235,8 +200,8 @@ def prepare_order_losses(capture, native, sales=None, *, order_headers=None):
                 if (variant.get('shopId') != shop_id or (variant.get('localMainSku') is not None
                         and variant.get('localMainSku') != main_sku)):
                     continue
-                # 批量文件先确认子商品身份以查询官方保护，实际算价前另核对动态仓配。
-                if not warehouse or (not batch_export and not _warehouse_matches(variant, warehouse)):
+                # ERP 仓名随订单留证。在线仓配由销售库存选择。
+                if not warehouse:
                     continue
                 try:
                     key = MappedKey(platform='TikTok', shop_id=variant.get('shopId'), site=site,

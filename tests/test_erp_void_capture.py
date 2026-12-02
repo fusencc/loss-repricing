@@ -61,10 +61,33 @@ def test_void_bad_rows_do_not_hide_good_orders_from_the_same_window(tmp_path):
         return [{'id': '1', 'source': 'orderList', 'fileName': 'void-1', 'status': 'success', 'downloadUrl': '/1'}]
     rows = [[order, '作废', 'Tiktok', '集团二部', dept, stamp] for order, stamp in
             [('OK', '2026-11-30 06:05:00'), ('WRONG-DAY', '2026-12-01'), (12345, '2026-11-30')]]
-    session = (post, lambda _: xlsx(list(void.FIELDS), rows))
+    session = (post, lambda _: xlsx(list(void.FIELDS[:6]), rows))
     ids, reports = void.capture_void_departments(settings, window, [dept], session, tmp_path)
     assert ids == {'OK'} and reports[dept]['skipped_rows'] == 2
     assert reports[dept]['order_ids'] == ['OK']
+
+
+def test_void_capture_marks_only_orders_with_known_nonnegative_margin(tmp_path):
+    settings = Settings(_env_file=None, runtime_dir=tmp_path)
+    day = date(2026, 12, 1)
+    window = (datetime.combine(day, time(11), BEIJING), datetime.combine(day, time(18), BEIJING))
+    dept = 'Tiktok一部'
+
+    def post(path, body):
+        if path == void.ORDER_EXPORT:
+            return '下载任务【void-1】'
+        return [{'id': '1', 'source': 'orderList', 'fileName': 'void-1', 'status': 'success', 'downloadUrl': '/1'}]
+
+    margins = [('positive', 1.23), ('zero', 0), ('loss', -1), ('empty', None),
+               ('invalid', 'NaN'), ('mixed', 1), ('mixed', -1), ('incomplete', 1), ('incomplete', None)]
+    rows = [[order, '作废', 'Tiktok', '集团二部', dept, '2026-12-01 12:00:00', margin]
+            for order, margin in margins]
+    session = (post, lambda _: xlsx(
+        ['订单编号', '订单状态', '平台', '集团', '部门', '作废时间', '修正一次毛利'], rows))
+    ids, reports = void.capture_void_departments(settings, window, [dept], session, tmp_path)
+    assert ids == {order for order, _ in margins}
+    assert reports[dept]['nonnegative_order_ids'] == ['positive', 'zero']
+    assert void.capture_void_departments(settings, window, [dept], session, tmp_path) == (ids, reports)
 
 
 def test_finance_submits_batches_before_polling_and_preserves_batch_order(tmp_path):
@@ -140,7 +163,7 @@ def test_adjacent_void_exports_split_cutoffs_and_resume_only_their_own_checkpoin
     settings = Settings(_env_file=None, runtime_dir=tmp_path)
     dept = 'Tiktok一部'
     orders = [
-        ('before', '2026-11-30 17:59:59'), ('overnight', '2026-11-30 18:00:00'),
+        ('before', '2026-11-30 10:59:59'), ('overnight', '2026-11-30 11:00:00'),
         ('morning', '2026-12-01 10:59:59.999'), ('midday', '2026-12-01 11:00:00'),
         ('afternoon', datetime(2026, 12, 1, 17, 59, 59)), ('evening', '2026-12-01 18:00:00'),
         ('next-day', '2026-12-02 00:00:00'), ('invalid', 'invalid'),
@@ -154,11 +177,13 @@ def test_adjacent_void_exports_split_cutoffs_and_resume_only_their_own_checkpoin
             return '下载任务【void】'
         return [{'id': '1', 'source': 'orderList', 'fileName': 'void', 'status': 'success', 'downloadUrl': '/1'}]
 
-    cutoffs = [datetime.fromisoformat(v).replace(tzinfo=BEIJING) for v in
-               ('2026-11-30T18:00', '2026-12-01T11:00', '2026-12-01T18:00', '2026-12-02T11:00')]
-    expected = [{'overnight', 'morning'}, {'midday', 'afternoon'}, {'evening', 'next-day'}]
-    for window, wanted in zip(zip(cutoffs, cutoffs[1:]), expected):
+    from datetime import date
+    from app.services.void_schedule import void_window
+
+    windows = [void_window(date(2026, 12, day), 11) for day in (1, 2)]
+    expected = [{'overnight', 'morning'}, {'midday', 'afternoon', 'evening', 'next-day'}]
+    for window, wanted in zip(windows, expected):
         collect = lambda: void.capture_void_departments(settings, window, [dept], (post, lambda _: workbook), tmp_path)
         assert collect()[0] == wanted
         assert collect()[0] == wanted
-    assert requests == [('2026-11-30', '2026-12-01'), ('2026-12-01', '2026-12-01'), ('2026-12-01', '2026-12-02')]
+    assert requests == [('2026-11-30', '2026-12-01'), ('2026-12-01', '2026-12-02')]

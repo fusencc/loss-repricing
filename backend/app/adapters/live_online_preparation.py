@@ -7,7 +7,7 @@ from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
 
-from app.adapters.erp_order_loss import _bound, _warehouse_matches
+from app.adapters.erp_order_loss import _bound
 from app.adapters.erp_pricing import LiveOnlinePreparation, MappedKey, ReviewedOnlineState
 from app.adapters.normalization import money, source_time
 from app.adapters.sales_fee_model import compile_overseas_fee, compile_direct_fee
@@ -100,8 +100,8 @@ def prepare_online_states(capture,targets,*,sales,platform,local_history,fixed_f
             discount_off = None
             if batch_export:
                 exported_rows = exported[target['erp_shop'], key.product_id, key.item_id]
-                if len(exported_rows) != 1 or not _warehouse_matches(variant, key.warehouse):
-                    raise ValueError('批量商品匹配不唯一或当前仓配与 ERP 不一致')
+                if len(exported_rows) != 1:
+                    raise ValueError('批量导出子商品匹配不唯一')
                 exported_row = exported_rows[0]
                 export_values = exported_row['batch_pricing']
                 export_retail = money(export_values['含vat价格'])
@@ -160,7 +160,7 @@ def prepare_online_states(capture,targets,*,sales,platform,local_history,fixed_f
             quote = current_fx['source_rates'].get(currency)
             if quote is None:
                 raise ValueError(f'本轮 ERP 汇率缺少 {currency}')
-            fee=(compile_overseas_fee(variant,rate,site=key.site,warehouse=key.warehouse,
+            fee=(compile_overseas_fee(variant,rate,site=key.site,
                 company_cny_per_currency=quote) if mode=='overseas' else
                 compile_direct_fee(variant,rate,site=key.site,company_cny_per_currency=quote))
             if 'vat_source' in rate:

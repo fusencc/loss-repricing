@@ -151,7 +151,7 @@ def test_daily_void_finance_deduplicates_orders_seen_by_earlier_scheduled_rounds
     fields = {order: {'订单编号': order, '订单状态': '可配货' if order == 'early' else '作废', '平台': 'Tiktok',
                       '集团': 'GROUP', '部门': dept, '店铺': 'SHOPPH', '毛利': '0', '修正毛利': '0',
                       '修正一次毛利': '0', '商品SKU列表': 'same-sku'}
-              for order in ('early', 'noon', 'evening', 'sample')}
+              for order in ('early', 'noon', 'evening', 'sample', 'profitable')}
     erp = ExportSession(fields, lists)
     engine, factory, service = setup(tmp_path)
     service.config = Settings(_env_file=None, runtime_dir=tmp_path, erp_capture_bloc='GROUP')
@@ -160,10 +160,11 @@ def test_daily_void_finance_deduplicates_orders_seen_by_earlier_scheduled_rounds
     update_settings(factory, {'schedule_enabled': True})
 
     def void_list(settings, window, departments, session, directory, **kwargs):
-        ids = {'early', 'noon', 'sample'}
-        if window[1].hour == 18:
-            ids.add('evening')
-        return ids, {dept: {'status': 'complete'}}
+        assert window[0].isoformat() == '2026-11-30T11:00:00+08:00'
+        assert window[1].isoformat() == '2026-12-01T11:00:00+08:00'
+        ids = {'early', 'noon', 'sample', 'profitable'}
+        return ids, {dept: {'status': 'complete', 'order_ids': sorted(ids),
+                            'nonnegative_order_ids': ['profitable']}}
 
     monkeypatch.setattr(erp_workflow, '_session', lambda settings: nullcontext((erp.post, erp.download)))
     monkeypatch.setattr(erp_workflow, 'ERP_DEPARTMENTS', (dept,))
@@ -176,19 +177,22 @@ def test_daily_void_finance_deduplicates_orders_seen_by_earlier_scheduled_rounds
     monkeypatch.setattr(erp_workflow, '_prepare_evaluation', lambda *a, **k: lambda: {'status': 'completed', 'ready_prices': 0})
     regular, void = Worker(factory, service), Worker(factory, service, void_lane=True)
     try:
-        for worker, hour, wanted in ((regular, 6, ['early']), (void, 11, ['noon']), (void, 18, ['evening'])):
+        for worker, hour, wanted in ((regular, 6, ['early']), (void, 11, ['noon']), (void, 18, [])):
             erp.batches.clear()
             worker.tick(datetime.combine(day, time(hour), BEIJING).timestamp())
-            assert erp.batches == [wanted]
+            assert erp.batches == ([wanted] if wanted else [])
             for manifest in (tmp_path / 'erp-workflows').glob('*/result.json'):
                 summary = json.loads(manifest.read_text())
                 assert summary['tk_sample_list_count'] == 2 and summary['tk_sample_orders'] == 1
+            if hour == 11:
+                archived_orders = [json.loads(path.read_text()) for path in (tmp_path / 'erp-round-orders').glob('*.json')]
+                assert any('profitable' in orders for orders in archived_orders)
             if hour == 6 and from_saved_capture:
                 # 已有早班可从其原始采集归档读取，即使只持有采集编号。
                 path, = (tmp_path / 'erp-round-orders').glob('*.json')
                 path.unlink()
         with factory() as session:
             jobs = list(session.scalars(select(Job)))
-            assert len(jobs) == 3 and all(j.state == 'done' and j.batch_id is None for j in jobs)
+            assert len(jobs) == 2 and all(j.state == 'done' and j.batch_id is None for j in jobs)
     finally:
         engine.dispose()

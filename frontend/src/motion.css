@@ -34,15 +34,6 @@
 
   .stat-card:active { transform: translateY(0); }
 
-  .records-detail-reveal-enter-active {
-    transition: opacity 180ms ease-out, transform 220ms var(--motion-ease);
-  }
-
-  .records-detail-reveal-enter-from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-
   .records-loading-ring {
     animation: records-ring-turn 900ms linear infinite;
   }

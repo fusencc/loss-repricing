@@ -430,13 +430,11 @@ onUnmounted(() => {
         </div>
         <span v-else-if="detailLoading" class="records-detail-updating records-loading-status" role="status"><span class="records-loading-ring" aria-hidden="true"></span>正在更新日志…</span>
         <p v-if="detailError" class="records-error" role="alert">{{ detailError }} <button type="button" @click="loadDetails(retryAppend)">重试</button></p>
-        <Transition name="records-detail-reveal">
-          <SellerRecordLogs v-if="activeSeller" v-show="detailHasLoaded" :key="[department, activeSeller.id, logRange.start, logRange.end].join('|')" :items="logItems"
-            :total="detailTotal" :counts="detailCounts" :matched-total="detailMatchedTotal"
-            :status="detailStatus" :keyword="detailKeyword" :has-more="dialogOpen && !detailError && detailNextOffset !== null" :read-error="!!detailError"
-            :loading-more="detailMoreLoading || detailLoading" @filter="filterDetails" @more="loadDetails(true)"
-            :empty-message="logRange.start === logRange.end ? '当天无记录。' : '所选日期范围内没有记录。'" />
-        </Transition>
+        <SellerRecordLogs v-if="activeSeller" v-show="detailHasLoaded" :key="[department, activeSeller.id, logRange.start, logRange.end].join('|')" :items="logItems"
+          :total="detailTotal" :counts="detailCounts" :matched-total="detailMatchedTotal"
+          :status="detailStatus" :keyword="detailKeyword" :has-more="dialogOpen && !detailError && detailNextOffset !== null" :read-error="!!detailError"
+          :loading-more="detailMoreLoading || detailLoading" @filter="filterDetails" @more="loadDetails(true)"
+          :empty-message="logRange.start === logRange.end ? '当天无记录。' : '所选日期范围内没有记录。'" />
       </div>
     </el-dialog>
   </div>

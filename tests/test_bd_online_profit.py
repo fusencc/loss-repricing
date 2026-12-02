@@ -42,7 +42,7 @@ def test_overseas_bd_margin_with_current_warehouse_cost_and_vat():
         "orderProcessFee": "1.4", "totalCost": "6.5",
     }
     model = compile_overseas_fee(
-        variant, rate, site="MY", warehouse="MY-A", company_cny_per_currency="1.5"
+        variant, rate, site="MY", company_cny_per_currency="1.5"
     )["online_model"]
     result = model.evaluate(MoneyRatio(Decimal("20")))
 

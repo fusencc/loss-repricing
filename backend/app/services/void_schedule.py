@@ -11,7 +11,7 @@ from app.services.erp_capture_store import load_capture, write_json
 
 from app.services.store import BEIJING
 
-VOID_HOURS = (11, 18)
+VOID_HOURS = (11,)
 
 
 def void_job_key(day, hour):
@@ -19,11 +19,8 @@ def void_job_key(day, hour):
 
 
 def void_window(day: date, hour: int) -> tuple[datetime, datetime]:
-    noon, evening = VOID_HOURS
     end = datetime.combine(day, time(hour), BEIJING)
-    if hour == noon:
-        return datetime.combine(day - timedelta(days=1), time(evening), BEIJING), end
-    return datetime.combine(day, time(noon), BEIJING), end
+    return end - timedelta(days=1), end
 
 
 def _orders_file(runtime_dir, job):

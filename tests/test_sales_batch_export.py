@@ -184,6 +184,7 @@ def test_batch_prices_are_used_only_when_current_platform_confirms_them():
     from test_live_online_preparation import sources
 
     capture, targets, inputs = sources()
+    targets[0]['key']['warehouse'] = 'ERP-DIRECT'
     record = inputs['platform']['records'][0]
     record['company_activity_locked'] = False
     record['current_variants'][0]['marketPrice'] = None
@@ -229,10 +230,12 @@ def test_batch_discount_matches_current_marketing_price_at_display_precision(off
         assert result['issues'][0]['reason'] == '批量导出营销价与 OFF 折扣不一致'
 
 
-def test_direct_profit_uses_exported_erp_cost_and_grams():
+@pytest.mark.parametrize('stock', ['0', ''])
+def test_direct_profit_uses_exported_erp_cost_and_grams(stock):
     from decimal import Decimal
 
     from app.adapters.live_online_preparation import prepare_online_states
+    from app.domain.types import OnlineProfitCheck
     from test_live_online_preparation import configure_direct, sources
     from test_sales_fee_inputs import direct_source
 
@@ -241,12 +244,12 @@ def test_direct_profit_uses_exported_erp_cost_and_grams():
     configure_direct(inputs['fixed_fees']['config'], rate, 'PH')
     inputs['current_fx']['source_rates']['PHP'] = '0.1'
     variant = inputs['platform']['records'][0]['current_variants'][0]
-    variant.update(overseasStockSum=0, overseasStockWarehouseInfo='[]', warehousename='WH-PH',
+    variant.update(overseasStockSum=stock, overseasStockWarehouseInfo='[]',
                    localWeight=None, costPrice=None)
     inputs['sales'].update(source_mode='online_sku_batch_export', variants=[
         {'shopName': 'SHOPPH', 'productId': 'P1', 'sellerSkuId': 'I1', 'export_ref': 'SALES/001.xlsx:2',
          'batch_pricing': {'币种': 'PHP', '含vat价格': '61.49', '营销价格': '30.745',
-                           '折扣': '50', '活动类型': '直接折扣', '海外仓库存': '0',
+                           '折扣': '50', '活动类型': '直接折扣', '海外仓库存': stock,
                            'erp成本价': '2', '包装重量': '21'}}
     ])
     result = prepare_online_states(capture, targets, **inputs)
@@ -254,6 +257,9 @@ def test_direct_profit_uses_exported_erp_cost_and_grams():
     state = result['online'][0]['state']
     assert state['profit_check']['mode'] == 'direct'
     assert Decimal(state['profit_check']['model']['fixed_cost']) == Decimal('5')
+    evidence = OnlineProfitCheck.model_validate(state['profit_check'])
+    assert evidence.overseas_stock == (Decimal(stock) if stock else None)
+    assert evidence.warnings() == ([] if stock else ['海外库存缺失，已按直发模型计算，请核实库存'])
 
 
 @pytest.mark.parametrize(('corrected_margin', 'selected'), [('-1', True), ('0', False), ('1', False), (None, False)])

@@ -1,4 +1,3 @@
-import copy
 import json
 from decimal import Decimal
 
@@ -21,7 +20,7 @@ def source():
 def test_overseas_full_model_includes_marketing():
     from app.adapters.sales_fee_model import compile_overseas_fee
     from app.domain.money import MoneyRatio
-    v,r=source();result=compile_overseas_fee(v,r,site='PH',warehouse='WH-PH',company_cny_per_currency='0.1042')
+    v,r=source();result=compile_overseas_fee(v,r,site='PH',company_cny_per_currency='0.1042')
     model=result['online_model']
     assert model.verified and model.revenue_factor==Decimal('0.649589')
     assert model.fixed_cost==Decimal('2.5592') and model.fixed_cost_divisor==Decimal('0.1042')
@@ -33,18 +32,20 @@ def test_overseas_full_model_includes_marketing():
     assert "model" not in result
 
 
-@pytest.mark.parametrize('change', ['missing_cost', 'missing_component', 'wrong_warehouse',
-                                    'stock_ambiguous', 'multiple_procurement', 'wrong_total'])
+@pytest.mark.parametrize('change', ['missing_cost', 'missing_component', 'conflicting_costs',
+                                    'no_stocked_bucket', 'multiple_procurement', 'wrong_total'])
 def test_unknown_or_conflicting_fee_input_is_not_approved(change):
     from app.adapters.sales_fee_model import compile_overseas_fee
     v,r=source()
     if change=='missing_cost':
         buckets=json.loads(v['overseasStockWarehouseInfo']);buckets[0]['jqCostpriceList']=[None]
         v['overseasStockWarehouseInfo']=json.dumps(buckets)
-    elif change=='wrong_warehouse':v['overseasStockWarehouseInfo']=v['overseasStockWarehouseInfo'].replace('WH-PH','OTHER')
-    elif change=='stock_ambiguous':
-        buckets=json.loads(v['overseasStockWarehouseInfo']);buckets.append(copy.deepcopy(buckets[0]))
-        v['overseasStockWarehouseInfo']=json.dumps(buckets)
+    elif change == 'conflicting_costs':
+        buckets = json.loads(v['overseasStockWarehouseInfo'])
+        buckets.append(dict(buckets[0], overseasWarehouses=['OTHER'], jqFreightList=['0.2']))
+        v['overseasStockWarehouseInfo'] = json.dumps(buckets)
+    elif change == 'no_stocked_bucket':
+        v['overseasStockWarehouseInfo'] = '[]'
     elif change == 'multiple_procurement':
         buckets = json.loads(v['overseasStockWarehouseInfo'])
         buckets[0]['jqCostpriceList'] = ['1', '1.03']
@@ -54,7 +55,7 @@ def test_unknown_or_conflicting_fee_input_is_not_approved(change):
     else:
         r['totalCost'] = '1.440299'  # 差 0.010001，超过展示尾差上限。
     with pytest.raises(ValueError):
-        compile_overseas_fee(v,r,site='PH',warehouse='WH-PH',company_cny_per_currency='0.1042')
+        compile_overseas_fee(v,r,site='PH',company_cny_per_currency='0.1042')
 
 
 @pytest.mark.parametrize(('total_rate', 'total_cost'), [('35.04', '1.45'), ('35.0511', '1.4403')])
@@ -63,7 +64,7 @@ def test_display_total_difference_uses_exact_components(total_rate, total_cost):
 
     v,r=source()
     r.update(totalRate=total_rate, totalCost=total_cost)
-    result = compile_overseas_fee(v,r,site='PH',warehouse='WH-PH',company_cny_per_currency='0.1042')
+    result = compile_overseas_fee(v,r,site='PH',company_cny_per_currency='0.1042')
     assert result['online_model'].revenue_factor == Decimal('0.649589')
     assert result['online_model'].fixed_cost == Decimal('2.5592')
     proof = result['proof']['display_total_check']
@@ -74,7 +75,19 @@ def test_display_total_difference_uses_exact_components(total_rate, total_cost):
 def test_overseas_extra_public_commission_is_not_a_formula_input():
     from app.adapters.sales_fee_model import compile_overseas_fee
     v,r=source();r['publicCommissionRate']='10'
-    result=compile_overseas_fee(v,r,site='PH',warehouse='WH-PH',company_cny_per_currency='0.1042')
+    result=compile_overseas_fee(v,r,site='PH',company_cny_per_currency='0.1042')
     assert result['online_model'].revenue_factor==Decimal('0.649589')
     r.pop('publicCommissionRate')
-    assert compile_overseas_fee(v,r,site='PH',warehouse='WH-PH',company_cny_per_currency='0.1042')['online_model']==result['online_model']
+    assert compile_overseas_fee(v,r,site='PH',company_cny_per_currency='0.1042')['online_model']==result['online_model']
+
+
+def test_overseas_fee_accepts_equal_unit_costs_across_warehouses_despite_stock_total_difference():
+    from app.adapters.sales_fee_model import compile_overseas_fee
+
+    variant, rate = source()
+    buckets = json.loads(variant['overseasStockWarehouseInfo'])
+    buckets.append(dict(buckets[0], overseasWarehouses=['OTHER'], quantity=2))
+    variant['overseasStockWarehouseInfo'] = json.dumps(buckets)
+    result = compile_overseas_fee(variant, rate, site='PH', company_cny_per_currency='0.1042')
+    assert result['online_model'].fixed_cost == Decimal('2.5592')
+    assert result['proof']['warehouse_groups'] == [['WH-PH'], ['OTHER']]

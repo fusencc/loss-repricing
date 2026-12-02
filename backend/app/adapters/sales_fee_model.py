@@ -46,22 +46,24 @@ def _stock_buckets(raw_stock):
     return buckets, [_nonnegative(row.get('quantity')) for row in buckets]
 
 
-def compile_overseas_fee(variant, rate, *, site, warehouse, company_cny_per_currency):
+def compile_overseas_fee(variant, rate, *, site, company_cny_per_currency):
     if site not in SITE_CURRENCIES or rate.get('siteCode') != site or variant.get('currency') != SITE_CURRENCIES[site]:
         raise ValueError('海外仓费率或币种不属于该站点')
     quote = _positive(company_cny_per_currency)
     actual = _positive(variant.get('marketPrice'))
-    stock = _positive(variant.get('overseasStockSum'))
+    _positive(variant.get('overseasStockSum'))
     buckets, quantities = _stock_buckets(variant.get('overseasStockWarehouseInfo'))
-    positive = [row for row, quantity in zip(buckets, quantities) if quantity.numerator > 0]
-    if (len(positive) != 1 or positive[0].get('overseasWarehouses') != [warehouse]
-            or _sum(quantities) != MoneyRatio(stock)):
-        raise ValueError('当前海外仓库存或仓配归属不唯一')
-    bucket = positive[0]
-    procurement = bucket.get('jqCostpriceList')
-    freight = bucket.get('jqFreightList')
-    if not isinstance(procurement, list) or not isinstance(freight, list) or len(procurement) != 1 or len(freight) != 1:
+    stocked_buckets = [row for row, quantity in zip(buckets, quantities) if quantity.numerator > 0]
+    unit_costs = set()
+    for bucket in stocked_buckets:
+        procurement = bucket.get('jqCostpriceList')
+        freight = bucket.get('jqFreightList')
+        if not isinstance(procurement, list) or not isinstance(freight, list) or len(procurement) != 1 or len(freight) != 1:
+            raise ValueError('海外仓采购成本或头程费用未唯一确认')
+        unit_costs.add((_nonnegative(procurement[0]).numerator, _nonnegative(freight[0]).numerator))
+    if len(unit_costs) != 1:
         raise ValueError('海外仓采购成本或头程费用未唯一确认')
+    procurement_cost, first_leg_cost = next(iter(unit_costs))
     rates = {key:_nonnegative(rate.get(key)) for key in PERCENT_FIELDS}
     costs = _sum(_nonnegative(rate.get(key)) for key in COST_FIELDS)
     total = _sum(rates.values())
@@ -72,7 +74,7 @@ def compile_overseas_fee(variant, rate, *, site, warehouse, company_cny_per_curr
     cost_delta = (costs - reported_cost).absolute()
     if rate_delta > DISPLAY_TOTAL_TOLERANCE or cost_delta > DISPLAY_TOTAL_TOLERANCE:
         raise ValueError('海外仓费用分项与公司合计差异超过0.01（百分点或CNY/件）')
-    fixed = costs + _nonnegative(procurement[0]) + _nonnegative(freight[0])
+    fixed = costs + MoneyRatio(procurement_cost) + MoneyRatio(first_leg_cost)
     vat = _nonnegative(rate.get('vatRate'))
     version = rate.get('version')
     if not isinstance(version, str) or not version.strip():
@@ -93,7 +95,7 @@ def compile_overseas_fee(variant, rate, *, site, warehouse, company_cny_per_curr
                                     'cost_delta_cny_per_item': str(cost_delta.decimal())},
             'rate_source':rate.get('rate_source'),
             'fee_source_ref':rate.get('source_ref'),
-            'warehouse':warehouse}}
+            'warehouse_groups':[bucket.get('overseasWarehouses') for bucket in stocked_buckets]}}
 
 
 def compile_direct_fee(variant, rate, *, site, company_cny_per_currency):
@@ -108,12 +110,6 @@ def compile_direct_fee(variant, rate, *, site, company_cny_per_currency):
     stock = variant.get('overseasStockSum')
     if stock not in (None, '') and money(stock) != 0:
         raise ValueError('有海外库存不能使用直发公式')
-    # 汇总为空或为零仍选直发，但明细明确有残余海外库存时，两个来源相互矛盾。
-    raw_stock = variant.get('overseasStockWarehouseInfo')
-    if raw_stock not in (None, ''):
-        _, quantities = _stock_buckets(raw_stock)
-        if any(quantity.numerator > 0 for quantity in quantities):
-            raise ValueError('海外仓明细仍有库存，与直发库存口径冲突')
     quote = _positive(company_cny_per_currency)
     weight = _positive(variant.get('localWeight'))
     freight = rate['freight']

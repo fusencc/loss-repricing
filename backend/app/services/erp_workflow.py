@@ -108,7 +108,14 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                 void_orders, void_reports = capture_void_departments(
                     settings, void_window, departments_to_collect, web_session, void_root, progress=progress)
                 duplicates = void_orders.intersection(previous_orders()) if previous_orders else set()
-                options.update(void_order_ids=void_orders, excluded_order_ids=duplicates.union(samples))
+                # 保留整轮作废名单供晚班去重，仅收窄财务导出的范围。
+                nonnegative, needs_finance = set(), set()
+                for report in void_reports.values():
+                    known_nonnegative = set(report.get('nonnegative_order_ids', ()))
+                    nonnegative.update(known_nonnegative)
+                    needs_finance.update(set(report.get('order_ids', ())) - known_nonnegative)
+                margin_excluded = nonnegative - needs_finance - duplicates - set(samples)
+                options.update(void_order_ids=void_orders, excluded_order_ids=duplicates.union(samples, margin_excluded))
                 write_json(directory / 'void-orders.json', {
                     'start': void_window[0].isoformat(), 'end_exclusive': void_window[1].isoformat(),
                     'departments': void_reports, 'order_ids': sorted(void_orders),
@@ -116,6 +123,7 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                 })
                 summary['void_orders'] = len(void_orders)
                 summary['prior_round_duplicates'] = len(duplicates)
+                summary['void_nonnegative_orders_skipped'] = len(margin_excluded)
                 summary['void_departments'] = {name: report['status'] for name, report in void_reports.items()}
             elif business_date is not None:
                 options['dedupe_blocked'] = True

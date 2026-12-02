@@ -1,5 +1,6 @@
 """按北京时间窗口获取作废单，同一窗口复用各部门的 ERP 导出任务。"""
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ from app.adapters.erp_web import error_evidence
 from app.services.erp_capture_store import write_json
 from app.services.store import BEIJING
 
-FIELDS = ('订单编号', '订单状态', '平台', '集团', '部门', '作废时间')
+FIELDS = ('订单编号', '订单状态', '平台', '集团', '部门', '作废时间', '修正一次毛利')
 FAILED = {'failure', 'failed', 'interrupted'}
 
 
@@ -33,6 +34,7 @@ def capture_void_departments(settings, window, departments, web_session, directo
         rejected = []
         rows, _ = _workbook(content, FIELDS, rejected, required_columns=('作废时间', '部门'))
         ids = set()
+        needs_finance = set()
         kept = 0
         for row in rows:
             if (row.get('订单状态') != '作废' or str(row.get('平台')).casefold() != 'tiktok'
@@ -44,12 +46,21 @@ def capture_void_departments(settings, window, departments, web_session, directo
                 continue
             cancelled = cancelled.replace(tzinfo=BEIJING) if cancelled.tzinfo is None else cancelled.astimezone(BEIJING)
             if start <= cancelled < end:
-                ids.add(row['订单编号'].strip())
+                order = row['订单编号'].strip()
+                ids.add(order)
                 kept += 1
+                try:
+                    margin = Decimal(str(row.get('修正一次毛利')))
+                except InvalidOperation:
+                    needs_finance.add(order)
+                else:
+                    if not margin.is_finite() or margin < 0:
+                        needs_finance.add(order)
         staging = path.with_suffix('.part.xlsx')
         staging.write_bytes(content)
         staging.replace(path)
         report.update(status='complete', orders=len(ids), order_ids=sorted(ids),
+                      nonnegative_order_ids=sorted(ids - needs_finance),
                       skipped_rows=len(rejected) + len(rows) - kept, file=str(path), error=None, error_kind=None)
         save(dept, report)
         orders.update(ids)

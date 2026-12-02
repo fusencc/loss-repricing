@@ -3,7 +3,6 @@ from decimal import Decimal
 
 import pytest
 
-from app.adapters.erp_order_loss import _warehouse_matches
 from app.adapters.live_online_preparation import prepare_online_states
 from app.domain.types import OnlineProfitCheck
 from test_sales_fee_inputs import direct_source
@@ -53,13 +52,6 @@ def test_negative_or_conflicting_inventory_still_blocks(stock, mode):
     assert not result.ready and result.reason_code == 'unverified_online_profit'
 
 
-def test_missing_stock_still_requires_warehouse_ownership():
-    variant = {'warehousename': 'DIRECT'}
-    assert _warehouse_matches(variant, 'DIRECT')
-    assert not _warehouse_matches(variant, 'OTHER')
-    assert not _warehouse_matches({}, 'DIRECT')
-
-
 def test_manual_correction_keeps_missing_stock_warning():
     from app.services.corrections import manual_decision
     from test_pricing import key, online, line, snapshot
@@ -68,8 +60,3 @@ def test_manual_correction_keeps_missing_stock_warning():
     result = manual_decision(snapshot([line(k)], [state]), state, Decimal('12.66'),
                              'synthetic', 'C1', NOW)
     assert result.ready and result.trace['warnings'] == [WARNING]
-
-
-@pytest.mark.parametrize('stock', [0, '0', '0.00'])
-def test_known_zero_stock_does_not_require_a_default_warehouse_name(stock):
-    assert _warehouse_matches({'overseasStockSum': stock, 'warehousename': 'online'}, 'ERP')

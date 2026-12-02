@@ -306,7 +306,7 @@ def test_erp_loss_is_priced_even_when_current_full_online_profit_is_positive(mod
     assert decision.upload_price == Decimal('220')
 
 
-def test_residual_overseas_stock_is_listed_for_the_affected_target_only():
+def test_direct_formula_uses_current_stock_total_for_each_target():
     from app.adapters.live_online_preparation import prepare_online_states
     from test_sales_fee_inputs import direct_source
 
@@ -322,10 +322,9 @@ def test_residual_overseas_stock_is_listed_for_the_affected_target_only():
     _, rate = direct_source()
     configure_direct(inputs['fixed_fees']['config'], rate, 'PH')
     prepared = prepare_online_states(capture, targets, **inputs)
-    assert [row['state']['key']['item_id'] for row in prepared['online']] == ['I2']
-    assert len(prepared['issues']) == 1
-    assert prepared['issues'][0]['target']['item_id'] == 'I1'
-    assert '仍有库存' in prepared['issues'][0]['reason']
+    assert [row['state']['key']['item_id'] for row in prepared['online']] == ['I1', 'I2']
+    assert all(row['state']['profit_check']['mode'] == 'direct' for row in prepared['online'])
+    assert not prepared['issues']
 
 
 def test_unknown_official_history_still_prepares_online_state():

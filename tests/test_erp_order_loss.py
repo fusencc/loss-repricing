@@ -30,6 +30,7 @@ def inputs():
 def test_reliable_same_sku_order_uses_order_record_identity_and_all_quantity():
     from app.adapters.erp_order_loss import prepare_order_losses
     capture,native,sales=inputs();original=copy.deepcopy(native)
+    capture['groups'][0]['rows'][0]['fields']['实体仓库名称'] = 'ERP-DIRECT'
     result=prepare_order_losses(capture,native,sales)
     assert not result['issues'] and len(result['orders'])==1
     line=result['orders'][0]['lines'][0]
@@ -38,6 +39,7 @@ def test_reliable_same_sku_order_uses_order_record_identity_and_all_quantity():
     assert Decimal(line['loss']['quantity'])==3 and Decimal(line['loss']['amount'])==-3
     assert line['loss']['currency']=='CNY'
     assert line['mapping']['key']['item_id']=='I1' and line['mapping']['key']['sku']=='PLATFORM-S1'
+    assert line['mapping']['key']['warehouse'] == 'ERP-DIRECT'
     proof=result['proofs']['O1']
     assert proof['record_kind']=='same_sku_order' and proof['native_refs']==['physical-1','physical-2']
     assert result['pricing_ready'] is False and native==original
