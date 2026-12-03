@@ -5,6 +5,10 @@
   --motion-ease: cubic-bezier(.22, 1, .36, 1);
 }
 
+.records-loading-ring {
+  animation: records-ring-turn 900ms linear infinite;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   /* Stable navigation and loading indicators stay outside the content motion. */
   .motion-page {
@@ -33,10 +37,6 @@
   }
 
   .stat-card:active { transform: translateY(0); }
-
-  .records-loading-ring {
-    animation: records-ring-turn 900ms linear infinite;
-  }
 
   /* Element Plus continues to manage modal lifecycle, focus and Escape. */
   .dialog-fade-enter-active,
@@ -107,5 +107,11 @@
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
+  }
+
+  #app .records-loading-ring,
+  .records-overlay .records-loading-ring,
+  .el-overlay .records-loading-ring {
+    animation: records-ring-turn 900ms linear infinite !important;
   }
 }

@@ -153,7 +153,7 @@ test('overview keeps real statuses separate from the unconnected activity placeh
   assert.match(source, /sortedSellerSummaries\(data\.value\?\.sellers/)
   assert.match(source, /今日 \{\{ sellerCount \}\} 位销售员，共 \{\{ data.today_total \}\} 条记录/)
   assert.match(source, /group\.counts\[state\]/)
-  assert.match(source, /class="records-activity-placeholder"><i class="neutral"><\/i>活动中<\/span>/)
+  assert.doesNotMatch(source, /records-activity-placeholder/)
   assert.doesNotMatch(source, /未接入/)
   assert.doesNotMatch(source, /counts\['活动中'\]|searchExpanded|toggleSearch/)
   assert.match(source, /<input id="records-seller-search" ref="searchInput" v-model="sellerQuery"/)

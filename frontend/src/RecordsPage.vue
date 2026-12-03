@@ -358,7 +358,7 @@ onUnmounted(() => {
           <span v-if="refreshing" class="records-refreshing records-loading-status" role="status"><span class="records-loading-ring" aria-hidden="true"></span>更新中…</span>
           <span v-if="data?.updated_at" class="records-refreshing">最近记录更新 {{ timeLabel(data.updated_at) }}</span>
         </div>
-        <div v-if="data" class="records-counts"><span v-for="state in states" :key="state"><i :class="recordTone(state)"></i>{{ state === '不调价' ? '不调价' : state }} <b>{{ counts[state] }}</b></span><span class="records-activity-placeholder"><i class="neutral"></i>活动中</span></div>
+        <div v-if="data" class="records-counts"><span v-for="state in states" :key="state"><i :class="recordTone(state)"></i>{{ state === '不调价' ? '不调价' : state }} <b>{{ counts[state] }}</b></span></div>
       </div>
       <p v-if="error" class="records-error motion-reveal" role="alert"><strong>{{ data ? '更新未成功，以下保留最近读取的数据。' : '暂时无法读取记录。' }}</strong>{{ error }}。可切换部门或刷新页面，系统也会自动重试。</p>
 
