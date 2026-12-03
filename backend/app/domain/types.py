@@ -13,7 +13,7 @@ from .price_reference import SkuPriceReference
 
 
 Site = Literal["MY", "PH", "SG", "TH", "VN"]
-Source = Literal["loss_allocatable", "loss_pending", "blocked_allocatable", "blocked_pending", "void"]
+Source = Literal["loss_allocatable", "loss_pending", "blocked_allocatable", "blocked_pending", "void", "blocked_single", "loss_single"]
 PriceRounding = Literal["ROUND_HALF_UP", "ROUND_DOWN", "ROUND_UP"]
 DecisionStatus = Literal["不调价", "待处理", "待核验", "已核验"]
 FiniteDecimal = Annotated[Decimal, Field(allow_inf_nan=False)]

@@ -8,6 +8,7 @@ from time import perf_counter
 
 from app.adapters.base import SourceUnavailable
 from app.adapters.erp_bulk_capture import BUSINESS_FIELDS, LOSS_FIELDS, STATUS_LABELS, _scope, _workbook, finance_batch_scope
+from app.adapters.erp_pricing import MORNING_FILTERS
 from app.services.erp_capture_store import load_capture, write_verified
 from app.services.erp_clean_capture import save_clean_capture
 from app.services.erp_pricing import preview_pricing
@@ -29,10 +30,12 @@ def check_originals(capture):
         if not numbered:
             failures.append({"source": source, "reason": "finance_batch_number_mismatch"})
         finance_batches = [batch for batch in batches if batch.get("status") in {"complete", "partial"}]
-        finance_names = [f"{source}-order-finance-{batch['number']:03d}.xlsx" for batch in finance_batches] if numbered else []
+        finance_names = [batch.get("original_name", f"{source}-order-finance-{batch['number']:03d}.xlsx") for batch in finance_batches] if numbered else []
         loss_name = f"{source}-loss-orders.xlsx"
         expected = dict.fromkeys(finance_names, BUSINESS_FIELDS)
-        if source.startswith("loss_") and group["list_complete"]:
+        if source in MORNING_FILTERS and group["list_complete"]:
+            expected[f"{source}.xlsx"] = BUSINESS_FIELDS
+        elif source.startswith("loss_") and group["list_complete"]:
             expected[loss_name] = LOSS_FIELDS
 
         registered, projected = set(), {}
@@ -86,8 +89,8 @@ def check_originals(capture):
                 ids = set(order_ids)
                 if len(ids) == len(order_ids) and ids <= candidates and not ids & requested:
                     fields = group['filters']
-                    rows = [r for r in projected[name] if r['订单编号'] in ids] if batch.get('excluded_rows') else projected[name]
-                    _scope(rows, fields.get('bloc', fields.get('blocs')), department=capture.get('department'),
+                    rows = [r for r in projected[name] if r['订单编号'] in ids] if batch.get('excluded_rows') or source in MORNING_FILTERS else projected[name]
+                    _scope(rows, group.get('finance_bloc') or fields.get('bloc', fields.get('blocs')), department=capture.get('department'),
                            salesperson=(capture.get('salesperson') or {}).get('name'), order_owners=group.get('order_owners'))
                     projected[name] = rows
                     scope = finance_batch_scope(order_ids, [row["订单编号"] for row in projected[name]])
@@ -105,7 +108,7 @@ def check_originals(capture):
             rows = [
                 {
                     "orderid": row["订单编号"], "platform": row["平台"], "source_status": group["status"],
-                    "current_status_matches_source": row["订单状态"] == STATUS_LABELS[group["status"]],
+                    "current_status_matches_source": source in MORNING_FILTERS or row["订单状态"] == STATUS_LABELS[group["status"]],
                     "fields": row,
                 }
                 for name in finance_names for row in projected[name]

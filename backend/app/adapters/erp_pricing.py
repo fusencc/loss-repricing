@@ -17,6 +17,8 @@ from app.domain.types import OnlineProfitCheck, FeeModel, OnlineState, SiteContr
 
 # 仅消费今天已核对的批量合同。逐单诊断与规范 Snapshot 各有独立入口。
 CAPTURE_VERSION = "erp-web-bulk-four-20261109"
+MORNING_VERSION = "erp-single-product-orders-v1"
+MORNING_FILTERS = {"blocked_single": "delivery3", "loss_single": "no_delivery"}
 EVIDENCE_VERSION = "erp-pricing-evidence-v2"
 
 
@@ -93,7 +95,8 @@ class ExportBatch(BaseModel):
 
 class CaptureGroup(BaseModel):
     source: Source
-    status: StrictInt
+    status: StrictInt | None
+    finance_bloc: StrictStr | None = None
     filters: dict
     list_complete: StrictBool
     stage: StrictStr
@@ -109,6 +112,8 @@ class CaptureGroup(BaseModel):
     excluded_rows: list[dict] = Field(default_factory=list)
 
     def scope_bloc(self, department=None, salesperson=None):
+        if self.source in MORNING_FILTERS:
+            return self.finance_bloc
         kind, expected_status = SOURCE_KINDS[self.source]
         if self.status != expected_status or self.filters.get("status") != expected_status:
             return None
@@ -224,7 +229,7 @@ class CaptureSalesperson(BaseModel):
 class BulkCapture(BaseModel):
     acquisition_mode: Literal["bulk_download"]
     source_kind: Literal["erp_web_backend"]
-    source_version: Literal[CAPTURE_VERSION]
+    source_version: Literal[CAPTURE_VERSION, MORNING_VERSION]
     capture_id: Identifier
     queried_at: SourceTime
     synthetic: StrictBool = False
@@ -617,6 +622,8 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
         for source, group in groups.items()
     }
     expected_sources = {VOID_SOURCE: SOURCE_KINDS[VOID_SOURCE]} if VOID_SOURCE in groups else SOURCES
+    if capture.source_version == MORNING_VERSION:
+        expected_sources = {s: (s, None) for s in MORNING_FILTERS}
     complete_sources = [
         source for source in expected_sources
         if any(finance_coverage.get(source, (False, False)))
@@ -782,7 +789,7 @@ def prepare_pricing(capture_data, evidence_data=None, *, current_fx=None, order_
             global_issues.append(f"{source} 标记完成，但候选、财务行或子批证据未能对齐")
     if len(complete_sources) != len(expected_sources):
         labels = {'void': '作废订单', 'loss': '亏损订单', 'blocked': '禁止发货'}
-        unavailable_lists = [f"{labels[kind]} × {STATUS_LABELS[status]}"
+        unavailable_lists = [source if source in MORNING_FILTERS else f"{labels[kind]} × {STATUS_LABELS[status]}"
                              for source, (kind, status) in expected_sources.items()
                              if source not in groups or not groups[source].list_complete]
         if unavailable_lists:
@@ -852,7 +859,8 @@ def _order_problem(source_rows, groups, shops):
         return "duplicate_finance_rows"
     statuses = {groups[source].status for source in source_rows}
     if len(statuses) != 1 or any(
-        not row.current_status_matches_source or row.fields.order_status != STATUS_LABELS.get(groups[source].status)
+        not row.current_status_matches_source or (source not in MORNING_FILTERS
+            and row.fields.order_status != STATUS_LABELS.get(groups[source].status))
         for source, rows in source_rows.items() for row in rows
     ):
         return "order_status_conflict"

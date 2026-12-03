@@ -9,7 +9,9 @@
             "loss_pending",
             "blocked_allocatable",
             "blocked_pending",
-            "void"
+            "void",
+            "blocked_single",
+            "loss_single"
           ],
           "title": "Source",
           "type": "string"
@@ -640,7 +642,9 @@
             "loss_pending",
             "blocked_allocatable",
             "blocked_pending",
-            "void"
+            "void",
+            "blocked_single",
+            "loss_single"
           ],
           "title": "Source",
           "type": "string"
@@ -921,8 +925,10 @@
           "mapping": {
             "blocked_allocatable": "#/$defs/CandidateSourceIssue",
             "blocked_pending": "#/$defs/CandidateSourceIssue",
+            "blocked_single": "#/$defs/CandidateSourceIssue",
             "loss_allocatable": "#/$defs/CandidateSourceIssue",
             "loss_pending": "#/$defs/CandidateSourceIssue",
+            "loss_single": "#/$defs/CandidateSourceIssue",
             "online": "#/$defs/OnlineSourceIssue",
             "void": "#/$defs/CandidateSourceIssue"
           },

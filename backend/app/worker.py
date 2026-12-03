@@ -89,7 +89,7 @@ class Worker:
         local = datetime.fromtimestamp(now, timezone.utc).astimezone(BEIJING)
         service_config = getattr(self.service, "config", None)
         day = local.date().isoformat()
-        if not self.void_lane and config['schedule_enabled'] and local.hour >= 5:
+        if not self.void_lane and config['schedule_enabled'] and local.hour >= 2:
             enqueue(self.factory, 'run', {'date': day}, f'daily:{day}')
         # 常规 worker 统一发布已完成轮次的工作簿。
         archive_due = not self.void_lane and now - self.last_archive_refresh >= 60

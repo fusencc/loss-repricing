@@ -103,7 +103,7 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
     def collect(settings, *, web_session, **kwargs):
         assert 'department' not in kwargs
         sessions.append(web_session)
-        return {'capture_id': 'group', 'capture_complete': True, 'groups': []}
+        return {'capture_id': 'group', 'capture_complete': True, 'summary': {}, 'groups': []}
 
     def collect_samples(settings, web_session, directory, **kwargs):
         sessions.append(web_session)
@@ -145,7 +145,7 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
     clients = []
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *a, **k: {})
     monkeypatch.setattr(erp_workflow, 'query_current_erp_fx', lambda *a: {'ref': 'test-fx'})
-    monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', collect)
+    monkeypatch.setattr(erp_workflow, 'capture_morning', collect)
     monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', collect_samples)
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda runtime, result: result)
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, depts: (
@@ -172,7 +172,7 @@ def test_clean_index_failure_does_not_block_saved_capture(tmp_path, monkeypatch)
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *args, **kwargs: {})
     monkeypatch.setattr(erp_workflow, 'query_current_erp_fx', lambda *a: {'ref': 'test-fx'})
     monkeypatch.setattr(erp_workflow, 'ERP_DEPARTMENTS', ('Tiktok一部',))
-    monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', lambda *args, **kwargs: {'groups': []})
+    monkeypatch.setattr(erp_workflow, 'capture_morning', lambda *args, **kwargs: {'groups': [], 'summary': {}})
     monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext(([], [])))
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda *args: {
         'tk_sample_order_ids': [], 'capture_id': 'already-saved', 'capture_complete': True, 'cleaning_status': 'failed', 'groups': [],
@@ -290,8 +290,8 @@ def test_round_reuses_real_erp_and_sales_authentication_and_clock(tmp_path, monk
 
     def collect(settings, *, web_session, **kwargs):
         assert_sample_task_submitted()
-        assert 'department' not in kwargs and kwargs['excluded_order_ids'] == ['SAMPLE']
-        return {'capture_id': 'parent', 'capture_complete': True,
+        assert 'department' not in kwargs and kwargs['samples'] == ['SAMPLE']
+        return {'capture_id': 'parent', 'capture_complete': True, 'summary': {},
                 'groups': [{'candidate_order_ids': ['ORDER'], 'excluded_candidate_order_ids': ['SAMPLE']}]}
 
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, depts: ({
@@ -309,7 +309,7 @@ def test_round_reuses_real_erp_and_sales_authentication_and_clock(tmp_path, monk
 
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *a, **k: assert_sample_task_submitted() or {})
     monkeypatch.setattr(erp_workflow, 'query_current_erp_fx', lambda *a: assert_sample_task_submitted() or {'ref': 'test-fx'})
-    monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', collect)
+    monkeypatch.setattr(erp_workflow, 'capture_morning', collect)
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda runtime, result: result)
     monkeypatch.setattr(erp_workflow, 'capture_erp_details', lambda *a, **k: None)
     monkeypatch.setattr(erp_workflow, '_prepare_evaluation', collect_sales)

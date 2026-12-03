@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
 from contextlib import ExitStack
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 from hashlib import sha256
@@ -10,6 +10,7 @@ import httpx
 
 from app.adapters.base import SourceUnavailable
 from app.adapters.erp_bulk_capture import ERP_DEPARTMENTS, _session, capture_erp_bulk
+from app.adapters.erp_morning_capture import capture_morning
 from app.adapters.erp_void_capture import capture_void_departments
 from app.adapters.sales_auth import SalesAuth
 from app.adapters.erp_web import ErpAccountRateLimited
@@ -58,7 +59,7 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                  departments_to_collect=None, business_date=None, void_directory=None, round_kind='regular',
                  on_sample_warning=None, void_window=None, on_candidate_orders=None, previous_orders=None,
                  on_erp_collected=None):
-    """按轮次采集作废或四来源订单，共用部门算价流程；指定采集编号时回放。"""
+    """按轮次采集早班或作废订单，共用部门算价流程；指定采集编号时回放。"""
     if departments_to_collect is None:
         departments_to_collect = ERP_DEPARTMENTS
     if capture_id is not None:
@@ -97,10 +98,7 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                 daily_fees = None
             opening_fx = _capture_erp_fx(settings)
             if progress:
-                progress('阶段 1/2：按集团采集本轮订单名单和财务表。')
-            options = {'excluded_order_ids': samples}
-            if on_candidate_orders:
-                options['on_candidate_orders'] = on_candidate_orders
+                progress('阶段 1/2：采集本轮订单原表。')
             if round_kind == 'void':
                 scope = [settings.environment, settings.adapter_mode, settings.erp_capture_bloc,
                          settings.erp_capture_platform_id]
@@ -115,7 +113,6 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                     nonnegative.update(known_nonnegative)
                     needs_finance.update(set(report.get('order_ids', ())) - known_nonnegative)
                 margin_excluded = nonnegative - needs_finance - duplicates - set(samples)
-                options.update(void_order_ids=void_orders, excluded_order_ids=duplicates.union(samples, margin_excluded))
                 write_json(directory / 'void-orders.json', {
                     'start': void_window[0].isoformat(), 'end_exclusive': void_window[1].isoformat(),
                     'departments': void_reports, 'order_ids': sorted(void_orders),
@@ -125,9 +122,14 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                 summary['prior_round_duplicates'] = len(duplicates)
                 summary['void_nonnegative_orders_skipped'] = len(margin_excluded)
                 summary['void_departments'] = {name: report['status'] for name, report in void_reports.items()}
-            elif business_date is not None:
-                options['dedupe_blocked'] = True
-            raw = capture_erp_bulk(settings, progress=progress, web_session=web_session, **options)
+                raw = capture_erp_bulk(settings, progress=progress, web_session=web_session,
+                                       void_order_ids=void_orders, excluded_order_ids=duplicates.union(samples, margin_excluded),
+                                       on_candidate_orders=on_candidate_orders)
+            else:
+                raw = capture_morning(settings, created_day=day - timedelta(days=1), directory=directory,
+                                      web_session=web_session, samples=samples, progress=progress,
+                                      on_candidate_orders=on_candidate_orders)
+                summary['morning_capture'] = raw['summary']
             excluded = {order for group in raw['groups'] for order in group.get('excluded_candidate_order_ids', ())}
             raw['tk_sample_order_ids'] = sorted(excluded.intersection(samples))
             summary['tk_sample_list_count'] = len(samples)

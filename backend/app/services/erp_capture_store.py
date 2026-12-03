@@ -220,7 +220,7 @@ def find_order(capture, orderid):
                 if orderid not in batch.get('order_ids', []):
                     continue
                 number = batch['number']
-                filename = f"{group['source']}-order-finance-{number:03d}.xlsx"
+                filename = batch.get('original_name', f"{group['source']}-order-finance-{number:03d}.xlsx")
                 # 用归档里的子批名单及采集器文件名定位原件，不扫描 XLSX 或猜行号。
                 originals = [item for item in group.get('files', []) if Path(item['file']).name == filename]
                 finance_batches.append({'number': number, 'status': batch['status'], 'originals': originals})

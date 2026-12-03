@@ -42,11 +42,11 @@ def test_job_completes_and_schedule_creates_only_one_daily_job(tmp_path):
     engine.dispose()
 
 
-def test_schedule_starts_at_beijing_five(tmp_path):
+def test_schedule_starts_at_beijing_two(tmp_path):
     engine, factory, service = setup(tmp_path)
     update_settings(factory, {"schedule_enabled": True})
     worker = Worker(factory, service)
-    before = datetime(2026, 11, 4, 20, 59, 59, tzinfo=timezone.utc).timestamp()
+    before = datetime(2026, 11, 4, 17, 59, 59, tzinfo=timezone.utc).timestamp()
     worker.tick(before)
     assert service.calls == 0
     with factory() as session:
@@ -61,11 +61,11 @@ def test_schedule_starts_at_beijing_five(tmp_path):
     engine.dispose()
 
 
-def test_schedule_disabled_at_beijing_five(tmp_path):
+def test_schedule_disabled_at_beijing_two(tmp_path):
     engine, factory, service = setup(tmp_path)
     update_settings(factory, {"schedule_enabled": False})
     worker = Worker(factory, service)
-    worker.tick(datetime(2026, 11, 4, 21, 0, tzinfo=timezone.utc).timestamp())
+    worker.tick(datetime(2026, 11, 4, 18, 0, tzinfo=timezone.utc).timestamp())
     assert service.calls == 0
     with factory() as session:
         assert session.query(Job).count() == 0
@@ -211,7 +211,7 @@ def test_former_roster_day_uses_regular_schedule_and_batch(tmp_path, monkeypatch
         written_days.append(day.isoformat())
     monkeypatch.setattr(Worker, '_publish_log', write_log)
     worker = Worker(factory, service)
-    worker.tick(datetime(2026, 11, 25, 20, tzinfo=timezone.utc).timestamp())
+    worker.tick(datetime(2026, 11, 25, 17, tzinfo=timezone.utc).timestamp())
     assert service.calls == 0
     assert written_days == []
     worker.tick(datetime(2026, 11, 26, 1, tzinfo=timezone.utc).timestamp())

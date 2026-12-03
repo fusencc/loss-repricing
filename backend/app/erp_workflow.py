@@ -1,4 +1,4 @@
-"""ERP 只读工作流：集团四类导出完成后，按部门批查订单并算价。"""
+"""ERP 只读工作流：单产品原表完成筛选后，按部门批查订单并算价。"""
 import argparse
 import json
 from pathlib import Path

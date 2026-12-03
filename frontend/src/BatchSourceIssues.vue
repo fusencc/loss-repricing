@@ -18,6 +18,8 @@ const sourceLabels: Record<string, string> = {
   loss_pending: '亏损 · 待处理',
   blocked_allocatable: '禁止发货 · 可配货',
   blocked_pending: '禁止发货 · 待处理',
+  blocked_single: '单产品 · 禁止发货',
+  loss_single: '单产品 · 非禁止发货',
   void: '作废订单',
   online: '在线商品',
 }

@@ -125,7 +125,7 @@ def test_fresh_collection_runs_download_clean_evaluate_and_archive(tmp_path, mon
         collected.update(capture)
         return capture
     monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext(([], [])))
-    monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', collect)
+    monkeypatch.setattr(erp_workflow, 'capture_morning', collect)
     monkeypatch.setattr(erp_workflow, 'ERP_DEPARTMENTS', ('Tiktok一部',))
     def company_fx(settings):
         if not fx_available:

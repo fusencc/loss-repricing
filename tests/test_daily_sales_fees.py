@@ -216,7 +216,7 @@ def test_workflow_refreshes_daily_fees_before_erp_collection(tmp_path,monkeypatc
     def stop(*args,**kwargs):
         events.append('erp')
         raise RuntimeError('stop after order proof')
-    monkeypatch.setattr(erp_workflow,'capture_erp_bulk',stop)
+    monkeypatch.setattr(erp_workflow,'capture_morning',stop)
     result = erp_workflow.run_workflow(settings)
     assert result['status'] == 'failed' and result['departments'] == []
     assert events==['fees','erp']
@@ -271,7 +271,7 @@ def test_workflow_retries_incomplete_shop_reads_once_before_department_pricing(
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', refresh)
     monkeypatch.setattr(erp_workflow, '_capture_erp_fx', lambda *_: None)
     monkeypatch.setattr(erp_workflow, '_session', lambda *_: nullcontext())
-    monkeypatch.setattr(erp_workflow, 'capture_erp_bulk', lambda *a, **k: {'groups': [], 'capture_complete': True})
+    monkeypatch.setattr(erp_workflow, 'capture_morning', lambda *a, **k: {'groups': [], 'summary': {}, 'capture_complete': True})
     monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext(([], [])))
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda runtime, capture: {'capture_id': 'capture', **capture})
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, departments: (

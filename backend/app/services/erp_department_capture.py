@@ -30,7 +30,7 @@ def _project_group(group, belongs):
                     order_ids=ids, scope_check=scope)
         batches.append(view)
     result = {k: group[k] for k in ('source', 'kind', 'status', 'filters', 'endpoint', 'stage', 'error',
-                                     'error_kind', 'list_complete', 'list_error', 'failed_pages') if k in group}
+                                     'finance_bloc', 'error_kind', 'list_complete', 'list_error', 'failed_pages') if k in group}
     result.update(rows=rows, loss_rows=losses, batches=batches, candidate_order_ids=candidates,
                   selected_orders=len(candidates), fetched_rows=len(rows), files=[],
                   total=len(candidates) if group['list_complete'] else None,

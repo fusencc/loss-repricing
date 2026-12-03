@@ -146,13 +146,21 @@ def test_daily_void_finance_deduplicates_orders_seen_by_earlier_scheduled_rounds
 
     day = date(2026, 12, 1)
     dept = bulk.ERP_DEPARTMENTS[0]
-    lists = {(bulk.BLOCKED_LIST, 4): ['early'], (bulk.BLOCKED_LIST, 3): [],
-             (bulk.LOSS_EXPORT, 4): ['early', 'sample'], (bulk.LOSS_EXPORT, 3): []}
-    fields = {order: {'订单编号': order, '订单状态': '可配货' if order == 'early' else '作废', '平台': 'Tiktok',
+    fields = {order: {'订单编号': order, '订单状态': '作废', '平台': 'Tiktok',
                       '集团': 'GROUP', '部门': dept, '店铺': 'SHOPPH', '毛利': '0', '修正毛利': '0',
-                      '修正一次毛利': '0', '商品SKU列表': 'same-sku'}
-              for order in ('early', 'noon', 'evening', 'sample', 'profitable')}
-    erp = ExportSession(fields, lists)
+                      '修正一次毛利': '-2' if order == 'sample' else '0', '商品SKU列表': 'same-skux1',
+                      '创建时间': '2026-11-30', 'item ID': 'P1', '订单属性': '正常订单',
+                      '销售员': 'A', '实体仓库名称': 'W'} for order in ('early', 'noon', 'sample', 'profitable')}
+
+    class MorningAndVoidSession(ExportSession):
+        def post(self, path, body, **kwargs):
+            if path == bulk.ORDER_EXPORT and 'orderOptimizeList' in body:
+                assert body['startTime'] == body['endTime'] == '2026-11-30'
+                ids = ['early'] if body['orderOptimizeList'] == ['few', 'delivery3'] else ['sample']
+                return super().post(path, {'orderIdList': ids})
+            return super().post(path, body, **kwargs)
+
+    erp = MorningAndVoidSession(fields)
     engine, factory, service = setup(tmp_path)
     service.config = Settings(_env_file=None, runtime_dir=tmp_path, erp_capture_bloc='GROUP')
     service.factory = factory
@@ -180,7 +188,7 @@ def test_daily_void_finance_deduplicates_orders_seen_by_earlier_scheduled_rounds
         for worker, hour, wanted in ((regular, 5, ['early']), (void, 5, ['noon']), (void, 18, [])):
             erp.batches.clear()
             worker.tick(datetime.combine(day, time(hour), BEIJING).timestamp())
-            assert erp.batches == ([wanted] if wanted else [])
+            assert erp.batches == ([['early'], ['sample']] if worker is regular else [wanted] if wanted else [])
             for manifest in (tmp_path / 'erp-workflows').glob('*/result.json'):
                 summary = json.loads(manifest.read_text())
                 assert summary['tk_sample_list_count'] == 2 and summary['tk_sample_orders'] == 1

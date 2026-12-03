@@ -30,7 +30,10 @@ def _observed_orders(runtime_dir, job):
         return set(json.loads(path.read_bytes()))
     capture_id = job.payload.get('group_capture_id')
     if capture_id:
-        groups = load_capture(runtime_dir, capture_id)['groups']
+        capture = load_capture(runtime_dir, capture_id)
+        if 'observed_order_ids' in capture:
+            return set(capture['observed_order_ids'])
+        groups = capture['groups']
         return {order for group in groups
                 for field in ('candidate_order_ids', 'deduped_blocked_order_ids', 'excluded_candidate_order_ids')
                 for order in group.get(field, ())}

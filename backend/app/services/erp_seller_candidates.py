@@ -40,7 +40,9 @@ def summarize_seller_candidates(capture, headers):
             losses[row['订单编号']].append(row)
         blocked = group.get('blocked_shops', {})
         for order_id in group['candidate_order_ids']:
-            if source.startswith('loss_'):
+            if source in ('loss_single', 'blocked_single'):
+                observations = [(resolve_shop(r.get('店铺')), _text(r.get('销售员'))) for r in finance[order_id]]
+            elif source.startswith('loss_'):
                 observations = [
                     (resolve_shop(row.get('店铺')), _text(row.get('销售员')))
                     for row in losses[order_id]

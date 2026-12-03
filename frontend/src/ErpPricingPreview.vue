@@ -59,6 +59,8 @@ const sourceNames: Record<string, string> = {
   loss_pending: '亏损 · 待处理',
   blocked_allocatable: '禁止发货 · 可配货',
   blocked_pending: '禁止发货 · 待处理',
+  blocked_single: '单产品 · 禁止发货',
+  loss_single: '单产品 · 非禁止发货',
   void: '作废订单',
 }
 const captureId = ref(props.openReport?.capture_id ?? '')
@@ -168,7 +170,7 @@ function download() {
 <template>
   <section class="panel settings-panel pricing-preview">
     <header class="panel-heading"><h2>ERP 采集对账与只读算价</h2></header>
-    <p class="muted">输入已保存的四类批量采集编号。两份原始导出可核对在线变体，补充证据用于只读算价。</p>
+    <p class="muted">输入已保存的批量采集编号。两份原始导出可核对在线变体，补充证据用于只读算价。</p>
     <div class="preview-inputs">
       <label for="pricing-capture-id">采集编号</label>
       <el-input id="pricing-capture-id" v-model="captureId" :disabled="busy" placeholder="erp-capture-…" />
