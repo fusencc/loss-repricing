@@ -64,6 +64,19 @@ const renderItems = (items, emptyMessage = '当天无记录。') => renderToStri
   .provide(ID_INJECTION_KEY, { prefix: 0, current: 0 }))
 const render = row => renderItems([row])
 
+test('upload price label follows the saved upload column and falls back for old records', async () => {
+  for (const [column, label] of [
+    ['税前价格', '上传税前价'],
+    ['税后价格', '上传税后价'],
+    [undefined, '系统上传价'],
+  ]) {
+    const row = item()
+    if (column !== undefined) row.execution.upload_column = column
+    const html = await render(row)
+    assert.ok(html.includes(`data-field="uploaded-price"><dt>${label}</dt><dd><strong>18.24 PHP</strong>`))
+  }
+})
+
 test('the loss price omits trial profit hints including zero', async () => {
   const row = item()
   const loss = row.decision.stages.rows.find(stage => stage.key === 'loss')
@@ -116,8 +129,8 @@ test('compact log retains identity, status, three horizontal stage fields and up
   assert.doesNotMatch(html, /<header class="records-log-heading">(?:(?!<\/header>).)*修正一次毛利/s)
   assert.match(html, /data-field="first-margin"><dt>修正一次毛利<\/dt><dd><strong class="records-value-red">-2\.35 CNY<\/strong>/)
   assert.equal((html.match(/<dt>修正一次毛利<\/dt>/g) ?? []).length, 1)
-  assert.equal((html.match(/上传含税价/g) ?? []).length, 1)
-  assert.match(html, /class="records-stage-field" data-field="uploaded-price"><dt>上传含税价<\/dt><dd><strong>18\.24 PHP<\/strong><\/dd><\/div><div class="records-stage-field" data-field="updated-time">.*?<\/div><\/dl>/)
+  assert.equal((html.match(/系统上传价/g) ?? []).length, 1)
+  assert.match(html, /class="records-stage-field" data-field="uploaded-price"><dt>系统上传价<\/dt><dd><strong>18\.24 PHP<\/strong><\/dd><\/div><div class="records-stage-field" data-field="updated-time">.*?<\/div><\/dl>/)
   assert.doesNotMatch(html, /折合人民币|1\.75 元|建议上传价|18\.23 PHP/)
   for (const text of ['10 PHP', '12.35 PHP', '14.57 PHP']) {
     assert.ok(html.includes(text), `missing saved display: ${text}`)
@@ -144,7 +157,7 @@ test('upload is a peer price field and all execution statuses occupy a separate 
     if (status === '已核验') row.execution.state = 'verified'
     const original = structuredClone(row)
     const html = await render(row)
-    assert.match(html, new RegExp(`<div class="records-stage-field" data-field="uploaded-price"><dt>上传含税价</dt><dd><strong>18\\.24 PHP</strong></dd></div><div class="records-stage-field" data-field="updated-time"><dt>最近更新</dt><dd class="records-log-time"><span>—</span></dd></div></dl>(?:<!--.*?-->)*<div class="records-log-state" aria-label="执行状态"><span class="${tone} records-status"><i></i>${label}</span><p class="records-log-reason">${status === '已核验' ? '提价上传完成' : status === '不调价' ? '原因未记录' : status === '待核验' ? '改价结果待确认，请到店铺后台查看，勿重复改价' : '暂未查明原因，请把商品 ID 发给技术'}</p></div>`))
+    assert.match(html, new RegExp(`<div class="records-stage-field" data-field="uploaded-price"><dt>系统上传价</dt><dd><strong>18\\.24 PHP</strong></dd></div><div class="records-stage-field" data-field="updated-time"><dt>最近更新</dt><dd class="records-log-time"><span>—</span></dd></div></dl>(?:<!--.*?-->)*<div class="records-log-state" aria-label="执行状态"><span class="${tone} records-status"><i></i>${label}</span><p class="records-log-reason">${status === '已核验' ? '提价上传完成' : status === '不调价' ? '原因未记录' : status === '待核验' ? '改价结果待确认，请到店铺后台查看，勿重复改价' : '暂未查明原因，请把商品 ID 发给技术'}</p></div>`))
     assert.equal((html.match(/class="records-log-state"/g) ?? []).length, 1)
     assert.doesNotMatch(html, /<dl[^>]*>(?:(?!<\/dl>).)*records-log-state/s)
     assert.doesNotMatch(html, /<header class="records-log-heading">(?:(?!<\/header>).)*records-log-state/s)
@@ -166,7 +179,7 @@ test('long saved upload amounts remain a single peer field with a separate statu
   row.execution.uploaded_price = '12345678901234567890.236'
   const original = structuredClone(row)
   const html = await render(row)
-  assert.match(html, /data-field="uploaded-price"><dt>上传含税价<\/dt><dd><strong>12345678901234567890\.24 PHP<\/strong><\/dd><\/div><div class="records-stage-field" data-field="updated-time">.*?<\/div><\/dl>/)
+  assert.match(html, /data-field="uploaded-price"><dt>系统上传价<\/dt><dd><strong>12345678901234567890\.24 PHP<\/strong><\/dd><\/div><div class="records-stage-field" data-field="updated-time">.*?<\/div><\/dl>/)
   assert.match(html, /<div class="records-log-state" aria-label="执行状态">/)
   assert.deepEqual(row, original)
   const { readFile } = await import('node:fs/promises')
@@ -194,7 +207,7 @@ test('不调价且没有阶段证据时显示统一标签但不虚构阶段金�
   row.status = '不调价'
   row.decision.stages = null
   const html = await render(row)
-  for (const label of ['原营销价', '需补亏损', '利润校验变动', '上传含税价']) assert.ok(html.includes(label))
+  for (const label of ['原营销价', '需补亏损', '利润校验变动', '系统上传价']) assert.ok(html.includes(label))
   assert.doesNotMatch(html, /调整前实际价|价格变动|目标实际价/)
   assert.match(html, /<dt>需补亏损<\/dt><dd><strong>未记录<\/strong>/)
   assert.match(html, /<dt>利润校验变动<\/dt><dd><strong>未记录<\/strong>/)
@@ -204,7 +217,7 @@ test('records without stage evidence keep their existing saved two-price display
   const row = item()
   row.decision.stages = null
   const html = await render(row)
-  for (const text of ['调整前实际价', '10 PHP', '价格变动', '+4.57 PHP', '目标实际价', '14.57 PHP', '上传含税价']) {
+  for (const text of ['调整前实际价', '10 PHP', '价格变动', '+4.57 PHP', '目标实际价', '14.57 PHP', '系统上传价']) {
     assert.ok(html.includes(text), `missing historical display: ${text}`)
   }
   assert.doesNotMatch(html, /records-stage-table|data-stage=|公式：/)
@@ -217,7 +230,7 @@ test('missing upload and ERP margin evidence are not replaced by other saved val
   row.execution = { uploaded_price: null, actual_price: '987.65' }
   const html = await render(row)
   assert.match(html, /<dt>修正一次毛利<\/dt><dd><strong class="">未记录<\/strong>/)
-  assert.match(html, /<dt>上传含税价<\/dt><dd><strong>未记录<\/strong><\/dd>/)
+  assert.match(html, /<dt>系统上传价<\/dt><dd><strong>未记录<\/strong><\/dd>/)
   assert.doesNotMatch(html, /18\.23 PHP|987\.65|999\.11/)
 })
 
@@ -235,7 +248,7 @@ test('skipped records show a plain dash only for the missing ID and keep the oth
       assert.ok(!html.includes(`复制${label}：`))
       assert.ok(html.includes(`aria-label="复制${keptLabel}：${keptId}"`))
       assert.match(html, /data-stage="original"/)
-      assert.match(html, /<dt>上传含税价<\/dt><dd><strong>18\.24 PHP<\/strong><\/dd>/)
+      assert.match(html, /<dt>系统上传价<\/dt><dd><strong>18\.24 PHP<\/strong><\/dd>/)
     }
   }
 })
@@ -369,11 +382,11 @@ test('skipped records without stages show required labels without inventing loss
   row.execution = null
   const saved = structuredClone(row)
   const html = await render(row)
-  for (const label of ['原营销价', '需补亏损', '利润校验变动', '上传含税价']) assert.ok(html.includes(`<dt>${label}</dt>`))
+  for (const label of ['原营销价', '需补亏损', '利润校验变动', '系统上传价']) assert.ok(html.includes(`<dt>${label}</dt>`))
   assert.match(html, /<dt>原营销价<\/dt><dd><strong[^>]*>10 PHP<\/strong>/)
   assert.match(html, /<dt>需补亏损<\/dt><dd><strong>未记录<\/strong>/)
   assert.match(html, /<dt>利润校验变动<\/dt><dd><strong>未记录<\/strong>/)
-  assert.match(html, /<dt>上传含税价<\/dt><dd><strong>未记录<\/strong>/)
+  assert.match(html, /<dt>系统上传价<\/dt><dd><strong>未记录<\/strong>/)
   assert.doesNotMatch(html, /调整前实际价|目标实际价|价格变动|99999|14\.57 PHP|18\.23 PHP/)
   assert.deepEqual(row, saved)
 })

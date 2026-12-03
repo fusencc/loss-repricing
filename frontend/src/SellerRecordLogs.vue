@@ -16,6 +16,12 @@ const emit = defineEmits<{ filter: [status: RecordStatusFilter, keyword: string]
 
 const statusFilter = computed(() => props.status ?? '全部')
 const keyword = computed(() => props.keyword ?? '')
+
+function uploadedPriceLabel(column: string | null | undefined) {
+  if (column === '税前价格') return '上传税前价'
+  if (column === '税后价格') return '上传税后价'
+  return '系统上传价'
+}
 const statuses: RecordStatusFilter[] = ['全部', ...recordDisplayStates]
 // 分页时数字来自后端完整日期范围，不以当前十条重新统计。
 const counts = computed(() => props.counts ?? countRecordStatuses(props.items))
@@ -94,9 +100,9 @@ watchPostEffect(onCleanup => {
             <div class="records-stage-field records-log-target"><dt>价格变动</dt><dd :class="{ 'records-change-up': isPositiveChange(item) }">{{ changeLabel(item) }}</dd></div>
             <div class="records-stage-field"><dt>目标实际价</dt><dd><strong>{{ recordPrice(item.decision?.target_actual, item) }}</strong></dd></div>
           </template>
-          <!-- 执行请求记录的站点币含税上传价，与阶段字段同层展示；无请求价不以建议价或回读价补齐。 -->
+          <!-- 上传金额和税价口径来自同一条已保存的执行请求。 -->
           <div class="records-stage-field" data-field="uploaded-price">
-            <dt>上传含税价</dt>
+            <dt>{{ uploadedPriceLabel(item.execution?.upload_column) }}</dt>
             <dd><strong>{{ recordPrice(item.execution?.uploaded_price, item) }}</strong></dd>
           </div>
           <div class="records-stage-field" data-field="updated-time">

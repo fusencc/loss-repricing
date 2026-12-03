@@ -311,6 +311,7 @@ def public_record(item, batch, execution, department, seller):
             'submit_status': display_text((execution.response or {}).get('status')),
             'row_status': display_text(evidence.get('row_status')),
             'uploaded_price': display_text((execution.request or {}).get('upload_price')),
+            'upload_column': display_text((execution.request or {}).get('upload_column')),
             'actual_price': display_text(evidence.get('actual_price')),
             'confirmed_at': display_text(evidence.get('confirmed_at')),
             'effective_at': display_text(evidence.get('effective_at')),

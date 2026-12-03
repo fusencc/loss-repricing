@@ -176,13 +176,16 @@ def test_department_requires_matching_complete_nonconflicting_source(client):
     assert '别的商品部门' not in str(data['departments'])
 
 
-def test_public_projection_keeps_price_evidence_but_no_private_payload(client):
+@pytest.mark.parametrize('upload_column', ['税前价格', '税后价格', None])
+def test_public_projection_keeps_price_evidence_but_no_private_payload(client, upload_column):
     with client.app.state.factory.begin() as session:
         item = session.get(Item, 'i3')
         item.decision = {**item.decision, 'unit_loss': 'private-cost'}
         item.key = {**item.key, 'internal_token': 'private-token'}
         session.add(Execution(id='e3', item_id='i3', variant_id='v3', state='verified', task_id='task-3',
-            request={'upload_price': '18.00', 'secret': 'private-request'}, response={'secret': 'private-response'},
+            request={'upload_price': '18.00', 'secret': 'private-request',
+                **({'upload_column': upload_column} if upload_column is not None else {})},
+            response={'secret': 'private-response'},
             evidence={'actual_price': '15.12', 'confirmed_at': '2026-11-17T03:00:00+00:00',
                 'effective_at': '2026-11-17T03:00:00+00:00', 'effective_time_source': 'confirmed_at',
                 'private': 'private-evidence', 'price_record': {'shop_name': '示例店铺', 'raw': 'private-raw',
@@ -194,6 +197,7 @@ def test_public_projection_keeps_price_evidence_but_no_private_payload(client):
     row = next(r for r in response.json()['items'] if r['id'] == 'i3')
     assert row['decision']['target_actual'] == '15.123456789123456789'
     assert row['execution']['uploaded_price'] == '18.00'
+    assert row['execution']['upload_column'] == upload_column
     assert row['execution']['actual_price'] == '15.12'
     assert row['execution']['effective_time_source'] == 'confirmed_at'
     # 用户已确认记录页不展示四价存档：投影不再返回 prices，原始证据仍在数据库。

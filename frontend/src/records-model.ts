@@ -34,7 +34,7 @@ export interface RecordItem {
     vietnam_rounding_gap?: { amount: string; limit: string } | null
     trace: { station_currency: string | null } } | null
   corrected_first_margin: { amount: string; currency: string } | null
-  execution: { state: string; submit_status?: string | null; row_status?: string | null; task_id: string | null; uploaded_price: string | null; actual_price: string | null
+  execution: { state: string; submit_status?: string | null; row_status?: string | null; task_id: string | null; uploaded_price: string | null; upload_column?: string | null; actual_price: string | null
     confirmed_at: string | null; effective_at: string | null; effective_time_source: string | null; updated_at: string } | null
 }
 export interface RecordData {
