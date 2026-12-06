@@ -57,8 +57,7 @@ def filter_candidate_history(settings, targets, *, client=None, auth=None):
 
 def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, progress=None, on_department=None,
                  departments_to_collect=None, business_date=None, void_directory=None, round_kind='regular',
-                 on_sample_warning=None, void_window=None, on_candidate_orders=None, previous_orders=None,
-                 on_erp_collected=None):
+                 on_sample_warning=None, void_window=None, on_candidate_orders=None, previous_orders=None):
     """按轮次采集早班或作废订单，共用部门算价流程；指定采集编号时回放。"""
     if departments_to_collect is None:
         departments_to_collect = ERP_DEPARTMENTS
@@ -163,9 +162,6 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
         except Exception as error:
             summary.update(_workflow_failure(error))
             return summary
-
-        if on_erp_collected:
-            on_erp_collected()
 
         if pending and daily_fees and not daily_fees['raw']['shops']:
             try:

@@ -1,7 +1,5 @@
 """Offline replay of the live worker entry loop with a simulated Beijing clock."""
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta
-from threading import Event
 from time import monotonic
 from types import SimpleNamespace
 
@@ -27,80 +25,32 @@ def at(hour, minute=0):
     return datetime.combine(DAY, time(hour, minute), BEIJING).timestamp()
 
 
-def test_void_worker_starts_after_regular_erp_collection_while_pricing_can_continue(tmp_path, monkeypatch):
+def test_regular_morning_finishes_without_enqueuing_void_job(tmp_path, monkeypatch):
     engine, factory, service = setup(tmp_path)
     service.factory = factory
     service.config = Settings(_env_file=None, runtime_dir=tmp_path, live_submit_enabled=False)
     service.adapter = SimpleNamespace(mode='live')
     update_settings(factory, {'schedule_enabled': True})
-    department_name = 'Tiktok一部'
-    started = {kind: Event() for kind in ('void', 'regular')}
-    erp_collected = Event()
-    finish = Event()
-    stop = Event()
-    clock = [at(5)]
-    calls = []
-    warnings = []
-    # Replace only the worker's clock, not SQLAlchemy's or threading's clock.
-    monkeypatch.setattr(worker_module, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=monotonic))
-    monkeypatch.setattr(scheduled_departments, 'ERP_DEPARTMENTS', (department_name,))
-    monkeypatch.setattr(erp_department_pricing, 'load_department_batch', lambda *a: None)
+    name = 'Tiktok一部'
+    monkeypatch.setattr(scheduled_departments, 'ERP_DEPARTMENTS', (name,))
+    monkeypatch.setattr(erp_department_pricing, 'load_department_batch', lambda *args: None)
+    rounds = []
 
-    def capture(config, *, round_kind, business_date, void_directory, departments_to_collect,
-                on_department, on_sample_warning, void_window=None, previous_orders=None, on_candidate_orders=None,
-                on_erp_collected=None):
-        assert business_date == DAY and void_directory == tmp_path / 'erp-void-exports'
-        assert departments_to_collect == (department_name,)
-        assert not config.live_submit_enabled
-        if round_kind == 'void':
-            assert previous_orders() == {'regular'}
-            assert [point.isoformat() for point in void_window] == [
-                '2026-11-30T00:00:00+08:00', '2026-12-01T00:00:00+08:00']
-        calls.append((round_kind, clock[0]))
-        on_sample_warning('empty', '2026-11-30')
-        if round_kind == 'regular':
-            on_candidate_orders({round_kind})
-        started[round_kind].set()
-        if round_kind == 'regular':
-            assert erp_collected.wait(10)
-            on_erp_collected()
-            on_erp_collected()  # A repeated capture must reuse the day's void job.
-        assert finish.wait(10)
-        on_department({'department': department_name, 'status': 'completed'})
-        return {'group_capture_id': round_kind}
-
-    def alert(session, day, reason, reused_date, job_id):
-        warnings.append((day, reason, reused_date, session.get(Job, job_id).kind))
-        if len(warnings) == 1:
-            raise RuntimeError('synthetic outbox outage')
+    def capture(config, *, round_kind, on_department, **options):
+        rounds.append(round_kind)
+        if callback := options.get('on_erp_collected'):
+            callback()
+        on_department({'department': name, 'status': 'completed'})
+        return {'group_capture_id': 'regular'}
 
     monkeypatch.setattr(scheduled_departments, 'run_workflow', capture)
-    monkeypatch.setattr(scheduled_departments.operation_alerts, 'enqueue_sample_alert', alert, raising=False)
     try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            running = pool.submit(Worker(factory, service).run_forever, 0.01, stop=stop)
-            try:
-                assert started['regular'].wait(5)
-                with factory() as session:
-                    assert session.scalar(select(Job.id).where(Job.kind == ERP_VOID_RUN)) is None
-                assert not started['void'].is_set()
-                erp_collected.set()
-                assert started['void'].wait(5)
-                with factory() as session:
-                    jobs = list(session.scalars(select(Job)))
-                    assert {j.dedupe_key for j in jobs} == {f'daily:{DAY}', f'daily-void:{DAY}'}
-                    assert all(j.state == 'running' for j in jobs)
-                    assert len({j.owner for j in jobs}) == 2
-            finally:
-                stop.set()
-                finish.set()
-            running.result(timeout=10)
-        assert calls == [('regular', at(5)), ('void', at(5))]
-        assert warnings == [(DAY, 'empty', '2026-11-30', k) for k in ('run', ERP_VOID_RUN)]
+        Worker(factory, service).tick(at(2))
+        assert rounds == ['regular']
         with factory() as session:
-            jobs = list(session.scalars(select(Job)))
-            assert {j.payload['group_capture_id'] for j in jobs} == {'regular', 'void'}
-            assert all(j.state == 'done' and j.payload['empty_departments'] == [department_name] for j in jobs)
+            job = session.scalars(select(Job)).one()
+            assert (job.dedupe_key, job.state) == (f'daily:{DAY}', 'done')
+            assert job.payload['group_capture_id'] == 'regular'
     finally:
         engine.dispose()
 
