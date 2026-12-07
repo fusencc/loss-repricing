@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Download, Search } from '@element-plus/icons-vue'
+import { Download, Search, Sunny, Moon } from '@element-plus/icons-vue'
 import { ElDatePicker } from 'element-plus'
 import { timeLabel } from './api'
 import { connectRecords } from './records-live'
@@ -16,6 +16,15 @@ import './records.css'
 import './records-ios.css'
 
 defineProps<{ mode: string }>()
+const themeKey = 'loss-repricing:records-theme'
+let savedTheme: string | null = null
+try { savedTheme = window.localStorage.getItem(themeKey) } catch { /* 存储不可用时使用默认深色。 */ }
+const theme = ref<'dark' | 'light'>(savedTheme === 'light' ? 'light' : 'dark')
+const themeClass = computed(() => `theme-${theme.value}`)
+function toggleTheme() {
+  theme.value = theme.value === 'dark' ? 'light' : 'dark'
+  try { window.localStorage.setItem(themeKey, theme.value) } catch { /* 忽略 */ }
+}
 const departmentPreferenceKey = 'loss-repricing:records-department'
 const requestedDepartment = new URLSearchParams(window.location.search).get('department')
 let savedDepartment: string | null = null
@@ -339,7 +348,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="records-page">
+  <div class="records-page" :class="themeClass">
     <div class="records-aura" aria-hidden="true"></div>
     <RecordsDots />
     <main class="records-shell">
@@ -349,6 +358,7 @@ onUnmounted(() => {
         </div>
         <div class="records-header-end">
           <nav class="records-departments" aria-label="切换部门"><button v-for="entry in departments" :key="entry.id" type="button" :aria-pressed="department === entry.id" :class="{ active: department === entry.id }" aria-controls="records-list" @click="changeDepartment(entry.id)">{{ entry.name }}</button></nav>
+          <button type="button" class="records-theme-toggle" :aria-label="theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'" :title="theme === 'dark' ? '浅色模式' : '深色模式'" @click="toggleTheme"><Transition name="records-theme-icon" mode="out-in"><Sunny v-if="theme === 'dark'" key="sun" aria-hidden="true" /><Moon v-else key="moon" aria-hidden="true" /></Transition></button>
         </div>
       </header>
 
@@ -401,7 +411,7 @@ onUnmounted(() => {
       </section>
     </main>
 
-    <el-dialog v-model="dialogOpen" class="records-dialog" modal-class="records-overlay" :title="logTitle" width="min(1120px, calc(100vw - 32px))" align-center append-to-body @closed="restoreFocus">
+    <el-dialog v-model="dialogOpen" class="records-dialog" :class="themeClass" :modal-class="`records-overlay ${themeClass}`" :title="logTitle" width="min(1120px, calc(100vw - 32px))" align-center append-to-body @closed="restoreFocus">
       <template #header="{ titleId, titleClass }">
         <div class="records-log-title">
           <h2 :id="titleId" :class="titleClass">{{ logTitle }}</h2>
@@ -409,12 +419,12 @@ onUnmounted(() => {
             <span class="records-log-date-label" title="按北京时间的批次业务日期筛选">业务日期</span>
             <div class="records-log-date-range">
               <el-date-picker type="date" aria-label="开始日期" :model-value="logRange.start"
-                value-format="YYYY-MM-DD" popper-class="records-log-calendar" :clearable="false"
+                value-format="YYYY-MM-DD" :popper-class="`records-log-calendar ${themeClass}`" :clearable="false"
                 :editable="false" :automatic-dropdown="false" :show-now="false"
                 @update:model-value="changeLogDate('start', $event)" />
               <span aria-hidden="true">至</span>
               <el-date-picker type="date" aria-label="结束日期" :model-value="logRange.end"
-                value-format="YYYY-MM-DD" popper-class="records-log-calendar" :clearable="false"
+                value-format="YYYY-MM-DD" :popper-class="`records-log-calendar ${themeClass}`" :clearable="false"
                 :editable="false" :automatic-dropdown="false" :show-now="false"
                 @update:model-value="changeLogDate('end', $event)" />
             </div>
