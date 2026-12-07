@@ -1,6 +1,5 @@
 """Decimal 金额比值：延迟除法，只在展示时转为有限小数。
 
-依据：docs/calculation-and-sources.md 的单件化、换汇、档位和零毛利边界。
 1/3 等循环小数不能先近似再决定档位或正负；这里保留 Decimal 分子/正分母，
 有限小数的乘加按所需位数精确计算，比较使用交叉乘积，档位使用商余数。
 不使用 float，不给毛利增加 epsilon，也不改变业务舍入方式。
@@ -8,7 +7,10 @@
 from dataclasses import dataclass
 from decimal import Context, Decimal, localcontext
 from functools import total_ordering
+from typing import Literal
 
+
+PriceRounding = Literal["ROUND_HALF_UP", "ROUND_DOWN", "ROUND_UP"]
 
 PRICE_CONTEXT = Context(prec=50)
 ONE = Decimal(1)
@@ -73,7 +75,7 @@ class MoneyRatio:
         with localcontext(PRICE_CONTEXT):
             return self.numerator / self.denominator
 
-    def round_to_step(self, step: Decimal, rounding: str) -> Decimal:
+    def round_to_step(self, step: Decimal, rounding: PriceRounding) -> Decimal:
         """正上传价按档位取商余数，精确识别整档及半档，不先除出近似小数。"""
         ticks = self / MoneyRatio(step)
         numerator, denominator = ticks.numerator, ticks.denominator

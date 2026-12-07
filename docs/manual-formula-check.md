@@ -1,6 +1,6 @@
 # 手动公式核对
 
-`scripts/manual_formula_check.py` 复用正式领域引擎，离线输出输入快照、判定和完整 `trace`。不读取凭据、不联网、不连接业务数据库、不提交价格。业务公式仍以 [核心计算规范](calculation-and-sources.md) 为准，本工具不改变公式、字段合同或规则版本。
+`scripts/manual_formula_check.py` 复用正式领域引擎，离线输出输入快照、判定和完整 `trace`。不读取凭据、不联网、不连接业务数据库、不提交价格。算例对应[独立算术对照](../tests/test_formula_contract.py)。
 
 ## 修改合成参数并运行
 

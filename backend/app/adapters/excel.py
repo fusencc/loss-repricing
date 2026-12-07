@@ -1,4 +1,4 @@
-"""公司批量改价模板。依据 docs/data-contract-evidence.md 第 4 节保留表头、位置与文本 ID。"""
+"""公司批量改价模板。按原模板保留表头、位置与文本 ID。"""
 from io import BytesIO
 
 from openpyxl import Workbook

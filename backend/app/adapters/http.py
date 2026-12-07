@@ -26,12 +26,11 @@ from app.adapters.normalization import (
 from app.adapters.sales_auth import SalesAuth
 from app.adapters.transport_privacy import private_request
 from app.config import Settings
-from app.domain.engine import REQUIRED_SOURCES, SITE_CURRENCIES
+from app.domain.engine import SITE_CURRENCIES
+from app.domain.types import BULK_SOURCES as SOURCES
 from app.domain.types import Decision, SiteContract, Snapshot, VariantKey
 
 
-SOURCES = ("loss_allocatable", "loss_pending", "blocked_allocatable", "blocked_pending")
-assert set(SOURCES) == REQUIRED_SOURCES
 COLLECTIONS = (*SOURCES, "online")
 UPLOAD_PATH = "/Api/api-tiktok-sales/operationLog/priceUpload"
 PRICE_BASIS = "actual_including_vat"

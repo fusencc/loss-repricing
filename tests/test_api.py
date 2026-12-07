@@ -1,3 +1,6 @@
+import os
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 from app.config import Settings
@@ -66,6 +69,17 @@ def test_default_live_storage_is_separate_from_file_reconciliation(tmp_path):
     assert not live.live_submit_enabled and not live.ding_enabled
     with pytest.raises(ValueError):
         Settings(_env_file=None, notification_mode="demo")
+
+
+def test_shipped_environment_leaves_external_writes_disabled(monkeypatch):
+    for key in tuple(os.environ):
+        if key.upper().startswith("LR_"):
+            monkeypatch.delenv(key)
+    sample = Path(__file__).resolve().parents[1] / ".env.example"
+    assert sample.is_file()
+    settings = Settings(_env_file=sample)
+    assert not settings.live_submit_enabled
+    assert not settings.ding_enabled
 
 
 def test_department_automation_can_be_enabled_without_generic_http_contract(client):

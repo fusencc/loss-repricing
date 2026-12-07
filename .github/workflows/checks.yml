@@ -1,0 +1,56 @@
+name: Offline checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  backend:
+    needs: frontend
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - name: Check tracked files against repository ignore rules
+        run: |
+          ignored=$(git ls-files -ci --exclude-per-directory=.gitignore)
+          if [[ -n "$ignored" ]]; then
+            echo "$ignored"
+            exit 1
+          fi
+      - run: python -m pip install -r backend/requirements.txt
+      - name: Run backend tests with loopback networking only
+        run: |
+          sudo unshare --net -- bash -ec '
+            ip link set lo up
+            exec runuser -u "$1" -- "$2" -m pytest
+          ' -- "$(id -un)" "$(command -v python)"
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m venv ../.venv && ../.venv/bin/pip install openpyxl==3.1.5
+      - run: npm ci
+      - run: npm run build
+      - run: node --test tests/*.test.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error

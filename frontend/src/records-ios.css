@@ -1,0 +1,214 @@
+/* ==========================================================================
+   提价日志 · iOS 风格主题层（深色版）
+   在原有深色风格上微调：收敛配色（中性灰阶 + 1 个主色 + 1 个警示色），
+   统一字体、按钮与圆角，并加入 iOS 式材质与动效。不改布局与数据结构。
+   ========================================================================== */
+
+.records-page,
+.records-dialog {
+  /* 中性色阶 */
+  --r-text: #eef2f8;
+  --r-muted: #a3aec2;
+  --r-faint: #7f8aa0;
+  --r-line: rgba(255, 255, 255, .07);
+  --r-edge: rgba(255, 255, 255, .10);
+  /* 主色（唯一强调色）与警示色 */
+  --r-mint: #8ee0c6;
+  --r-purple: #c6cedd;        /* 待处理改用中性色，不再引入紫色 */
+  --r-amber: #efc28c;
+  --ios-accent-bg: rgba(142, 224, 198, .12);
+  --ios-fill: rgba(255, 255, 255, .06);
+  --ios-fill-2: rgba(255, 255, 255, .10);
+  --ios-card: rgba(28, 36, 58, .62);
+  --ios-shadow: 0 1px 0 rgba(255, 255, 255, .05) inset, 0 12px 40px rgba(3, 7, 20, .35);
+  --ios-spring: cubic-bezier(.32, .72, 0, 1);
+  --ios-bounce: cubic-bezier(.34, 1.56, .64, 1);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue",
+    "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: .005em;
+}
+
+/* ---------- 背景：保留深蓝基调，光晕更克制 ---------- */
+.records-page {
+  background:
+    radial-gradient(55% 45% at 0% 100%, rgba(80, 160, 150, .16), transparent 70%),
+    radial-gradient(50% 40% at 100% 0%, rgba(110, 120, 170, .18), transparent 70%),
+    #141b2f;
+}
+.records-aura { opacity: .45; }
+
+/* ---------- 大标题 + 毛玻璃顶栏 ---------- */
+.records-header {
+  position: sticky; top: 12px; z-index: 20;
+  margin: 0 -16px 26px; padding: 12px 16px; border-radius: 20px;
+  background: rgba(20, 27, 47, .55);
+  backdrop-filter: saturate(160%) blur(20px);
+  -webkit-backdrop-filter: saturate(160%) blur(20px);
+}
+.records-title h1 { font-size: 32px; font-weight: 700; letter-spacing: -.02em; }
+.records-mark { border-radius: 9px; }
+
+/* ---------- 分段控件 ---------- */
+.records-departments { gap: 2px; padding: 3px; border-radius: 11px; background: var(--ios-fill); }
+.records-departments button {
+  padding: 7px 16px; border: 0; border-radius: 8px; font-size: 13px; font-weight: 500; color: var(--r-muted);
+  transition: background-color .28s var(--ios-spring), color .2s, transform .2s var(--ios-spring);
+}
+.records-departments button:hover { background: rgba(255, 255, 255, .04); color: var(--r-text); }
+.records-departments button:active { transform: scale(.95); }
+.records-departments button.active {
+  color: var(--r-text); font-weight: 600; border: 0;
+  background: rgba(255, 255, 255, .13);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .25), inset 0 1px rgba(255, 255, 255, .08);
+}
+
+/* ---------- 概览 ---------- */
+.records-overview { padding: 0 4px; font-size: 13px; }
+.records-overview strong { font-size: 19px; font-weight: 700; }
+.records-counts { gap: 8px; }
+.records-counts > span {
+  padding: 6px 12px; border-radius: 999px; background: var(--ios-fill);
+  font-size: 12px; color: var(--r-muted);
+}
+.records-counts b { font-size: 14px; font-weight: 600; }
+.records-counts i, .records-status i { width: 6px; height: 6px; }
+
+/* ---------- 主卡片 ---------- */
+.records-glass {
+  border: 1px solid var(--r-edge); border-radius: 20px;
+  background: var(--ios-card); box-shadow: var(--ios-shadow);
+  backdrop-filter: saturate(160%) blur(28px);
+  -webkit-backdrop-filter: saturate(160%) blur(28px);
+}
+.records-panel-heading { padding: 18px 22px 14px; }
+.records-panel-heading h2 { font-size: 16px; font-weight: 600; }
+
+/* 搜索栏 */
+.records-search { position: relative; gap: 0; }
+.records-search input,
+.records-log-search input {
+  height: 34px; padding: 0 12px 0 34px; border: 0; border-radius: 10px;
+  background: var(--ios-fill); color: var(--r-text); font-size: 13px;
+  transition: background-color .2s, box-shadow .25s var(--ios-spring), width .35s var(--ios-spring);
+}
+.records-search input { width: min(210px, 42vw); }
+.records-search input:focus { width: min(270px, 52vw); }
+.records-search input:focus-visible,
+.records-log-search input:focus-visible {
+  outline: 0; background: var(--ios-fill-2); box-shadow: 0 0 0 2px rgba(142, 224, 198, .35);
+}
+.records-search .records-download {
+  position: absolute; left: 4px; width: 28px; height: 28px; border: 0; background: transparent; color: var(--r-faint);
+}
+.records-search .records-download:hover { background: transparent; color: var(--r-text); }
+.records-log-search-icon { left: 11px; right: auto; }
+
+/* ---------- 列表 ---------- */
+.records-table th { font-weight: 500; color: var(--r-faint); background: transparent; }
+.records-table td > strong { font-weight: 600; }
+.records-person-row { transition: background-color .2s; }
+.records-person-row:hover, .records-person-row:focus-within { background: rgba(255, 255, 255, .035); }
+.records-person-row:active { background: rgba(255, 255, 255, .06); }
+.records-person-button strong { font-weight: 600; }
+
+/* 头像统一单色，不再四色轮换 */
+.records-avatar,
+.records-avatar.tone-1, .records-avatar.tone-2, .records-avatar.tone-3 {
+  border: 0; color: var(--r-text); font-weight: 600;
+  background: linear-gradient(145deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, .05));
+  box-shadow: inset 0 1px rgba(255, 255, 255, .12);
+}
+
+.records-price-change, .records-stage-field strong {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.records-price-change strong { font-weight: 600; }
+.records-price-change > span { color: var(--r-faint); }
+
+/* 状态胶囊：主色 / 警示色 / 中性 三种 */
+.records-status { border: 0; border-radius: 999px; padding: 3px 10px; background: var(--ios-fill); color: var(--r-muted); }
+.records-status.verified { color: var(--r-mint); background: var(--ios-accent-bg); }
+.records-status.pending { color: var(--r-purple); background: var(--ios-fill-2); }
+.records-status.attention { color: var(--r-amber); background: rgba(239, 194, 140, .12); }
+
+/* 圆形图标按钮 */
+.records-download {
+  border: 0; border-radius: 50%; background: var(--ios-fill); color: var(--r-muted);
+  transition: transform .25s var(--ios-bounce), background-color .2s, color .2s;
+}
+.records-download:hover, .records-download:focus-visible { border: 0; background: var(--ios-accent-bg); color: var(--r-mint); }
+.records-download:active:not(:disabled) { transform: scale(.88); }
+
+.records-error { border: 0; border-radius: 14px; background: rgba(239, 194, 140, .09); }
+
+/* ---------- 弹窗：iOS Sheet（深色） ---------- */
+.records-overlay { background: rgba(5, 9, 22, .6) !important; }
+.records-dialog.el-dialog {
+  background: rgba(27, 35, 56, .94); border: 1px solid var(--r-edge); border-radius: 24px;
+  box-shadow: 0 30px 90px rgba(0, 0, 0, .5), inset 0 1px rgba(255, 255, 255, .06);
+  backdrop-filter: saturate(160%) blur(36px); -webkit-backdrop-filter: saturate(160%) blur(36px);
+}
+.records-dialog .el-dialog__header { position: relative; padding-top: 28px; }
+.records-dialog .el-dialog__header::before {
+  content: ""; position: absolute; top: 9px; left: 50%; width: 36px; height: 5px;
+  margin-left: -18px; border-radius: 3px; background: rgba(255, 255, 255, .18);
+}
+.records-dialog .el-dialog__title { font-size: 21px; font-weight: 700; }
+.records-dialog .el-dialog__headerbtn { width: 30px; height: 30px; top: 24px; right: 20px; background: var(--ios-fill); transition: transform .25s var(--ios-bounce); }
+.records-dialog .el-dialog__headerbtn:hover { background: var(--ios-fill-2); }
+.records-dialog .el-dialog__headerbtn:active { transform: scale(.88); }
+.records-dialog .el-dialog__headerbtn .el-dialog__close { font-size: 16px; }
+
+.records-log-states { padding: 2px; gap: 2px; border-radius: 9px; background: var(--ios-fill); }
+.records-log-states button { border: 0; border-radius: 7px; color: var(--r-muted); transition: background-color .25s var(--ios-spring), color .2s; }
+.records-log-states button:hover { background: rgba(255, 255, 255, .04); color: var(--r-text); }
+.records-log-states button.active { color: var(--r-text); font-weight: 600; background: rgba(255, 255, 255, .13); box-shadow: 0 2px 6px rgba(0, 0, 0, .25); }
+.records-log { border-radius: 12px; padding-inline: 10px; margin-inline: -10px; transition: background-color .2s; }
+.records-log:hover { background: rgba(255, 255, 255, .03); }
+.records-log-date-range .el-date-editor { --el-input-bg-color: var(--ios-fill); --el-input-border-color: transparent; --el-input-border-radius: 8px; }
+.records-log-calendar.el-popper { --el-popper-border-radius: 16px; }
+.records-detail-skeleton span {
+  background: linear-gradient(90deg, rgba(255,255,255,.04) 0%, rgba(255,255,255,.09) 50%, rgba(255,255,255,.04) 100%) 0 0 / 200% 100%;
+  animation: ios-shimmer 1.4s linear infinite;
+}
+.records-detail-updating { border-radius: 999px; }
+
+/* ==========================================================================
+   动效
+   ========================================================================== */
+@media (prefers-reduced-motion: no-preference) {
+  .records-header { animation: ios-slide-down .6s var(--ios-spring) both; }
+  .records-overview { animation: ios-rise .6s var(--ios-spring) .06s both; }
+  .records-counts > span { animation: ios-pop .5s var(--ios-bounce) both; }
+  .records-counts > span:nth-child(2) { animation-delay: .06s; }
+  .records-counts > span:nth-child(3) { animation-delay: .12s; }
+  .records-glass { animation: ios-rise .7s var(--ios-spring) .12s both; }
+  .records-person-row { animation: ios-row-in .55s var(--ios-spring) both; animation-delay: calc(min(var(--i, 0), 12) * 40ms + .18s); }
+  .records-log { animation: ios-row-in .45s var(--ios-spring) both; }
+  .dialog-fade-enter-active .records-dialog.el-dialog { animation: ios-sheet-in .5s var(--ios-spring) both; }
+  .dialog-fade-leave-active .records-dialog.el-dialog { animation: ios-sheet-out .3s cubic-bezier(.4, 0, 1, 1) both; }
+  .records-refreshing.records-loading-status { animation: ios-breathe 1.6s ease-in-out infinite; }
+}
+
+@keyframes ios-slide-down { from { opacity: 0; transform: translateY(-14px); } to { opacity: 1; transform: none; } }
+@keyframes ios-rise { from { opacity: 0; transform: translateY(18px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes ios-pop { from { opacity: 0; transform: scale(.75); } to { opacity: 1; transform: none; } }
+@keyframes ios-row-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes ios-sheet-in { from { opacity: .6; transform: translateY(70px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes ios-sheet-out { to { opacity: 0; transform: translateY(50px) scale(.97); } }
+@keyframes ios-shimmer { to { background-position: -200% 0; } }
+@keyframes ios-breathe { 50% { opacity: .5; } }
+
+@media (max-width: 680px) {
+  .records-shell { padding-top: 20px; }
+  .records-header { top: 6px; margin: 0 -10px 20px; padding: 10px; border-radius: 18px; }
+  .records-title h1 { font-size: 28px; }
+  .records-departments button { padding: 7px 4px; font-size: 12px; }
+  .records-glass { border-radius: 18px; }
+  .records-panel-heading { flex-wrap: wrap; }
+  .records-search { flex: 1; }
+  .records-search input, .records-search input:focus { width: 100%; }
+  .records-dialog.el-dialog { border-radius: 22px 22px 0 0; margin: auto 0 0 !important; max-height: calc(100dvh - 24px); width: 100vw !important; }
+}

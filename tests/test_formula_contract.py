@@ -9,11 +9,17 @@ from fractions import Fraction
 import pytest
 
 from app.domain.engine import FORMULA_VERSION, evaluate
+from app.domain.money import MoneyRatio
 from app.domain.types import FeeModel, OnlineProfitCheck, OnlineState, SiteContract, Snapshot, SourceLine, VariantKey
 
 
 NOW = datetime(2026, 11, 5, 1, tzinfo=timezone.utc)
 DAY = date(2026, 11, 5)
+
+
+def test_rounding_rejects_an_unknown_mode_even_at_an_exact_multiple():
+    with pytest.raises(ValueError):
+        MoneyRatio(Decimal("1")).round_to_step(Decimal("1"), "ROUND_FLOOR")
 
 
 def sample(*, loss="-2", quantity="1", basis="unit", currency="CNY", current="10", retail="20",

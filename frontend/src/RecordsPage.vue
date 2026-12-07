@@ -13,6 +13,7 @@ import SellerRecordLogs from './SellerRecordLogs.vue'
 import RecordsDots from './RecordsDots.vue'
 import repricingLogo from './assets/repricing-logo.png'
 import './records.css'
+import './records-ios.css'
 
 defineProps<{ mode: string }>()
 const departmentPreferenceKey = 'loss-repricing:records-department'
@@ -382,7 +383,7 @@ onUnmounted(() => {
         <table v-else class="records-table motion-reveal">
           <caption class="records-sr">{{ departmentName }}全部销售员提价记录，点击姓名查看本人详细日志</caption>
           <thead><tr><th scope="col">销售员 / 全部记录</th><th scope="col">最近已提价商品 / SKU</th><th scope="col">店铺 / 站点</th><th scope="col" title="算价选中的订单修正一次毛利，按原币展示">修正一次毛利</th><th scope="col">最近营销价变动</th><th scope="col">上传价</th><th scope="col">今日处理状态</th><th scope="col">最近更新</th></tr></thead>
-          <tbody><tr v-for="(group, index) in visibleGroups" :key="group.id" class="records-person-row" :data-seller="group.id" @click="openSeller(group, $event)">
+          <tbody><tr v-for="(group, index) in visibleGroups" :key="group.id" class="records-person-row" :style="{ '--i': index }" :data-seller="group.id" @click="openSeller(group, $event)">
             <td class="records-person-cell"><button class="records-person-button" :aria-label="`查看${group.name}的全部${group.total}条提价日志`" aria-haspopup="dialog" @pointerenter="$event.pointerType === 'mouse' && !dialogOpen && prefetchSeller(group)" @focus="!restoringFocus && !dialogOpen && prefetchSeller(group)" @click.stop="openSeller(group, $event)"><span class="records-avatar" :class="`tone-${index % 4}`" aria-hidden="true">{{ group.assigned ? group.name.slice(-1) : '?' }}</span><span><strong>{{ group.name }}</strong><small>共计{{ group.total }}条</small></span></button></td>
             <template v-if="group.latestPriced">
               <td class="records-product-cell"><strong>{{ group.latestPriced.key.sku || 'SKU 未记录' }}</strong><small>商品 {{ group.latestPriced.key.product_id || group.latestPriced.key.item_id || '未记录' }}</small></td>

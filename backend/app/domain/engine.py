@@ -8,15 +8,14 @@ from .money import MoneyRatio, PRICE_CONTEXT
 from .price_reference import reference_upper_price, describe_price_limit
 
 from .types import (
-    CandidateSourceIssue, Decision, DecisionStatus, OnlineState, Site, Snapshot,
+    BULK_SOURCES, CandidateSourceIssue, Decision, DecisionStatus, OnlineState, Site, Snapshot,
     SourceIssue, SourceLine, VariantKey, ONLINE_PROFIT_MINIMUM_MARGIN,
 )
 
 
 # 业务时间统一为当前中国标准时间，Windows 环境也可直接使用此固定时差。
 BEIJING = timezone(timedelta(hours=8), name="Asia/Shanghai")
-REQUIRED_SOURCES = frozenset({"loss_allocatable", "loss_pending", "blocked_allocatable", "blocked_pending"})
-# 依据：已确认设计“数据与算价说明”；完整变量/单位见 docs/calculation-and-sources.md。
+REQUIRED_SOURCES = frozenset(BULK_SOURCES)
 # ERP 修正一次毛利直接作为亏损来源；近72小时保护用官方计数，费用仅在完整在线利润校验。
 # 规则版本不是公司费率或接口验收标志，固定表另存内容版本。
 FORMULA_VERSION = "loss-erp-corrected-margin-reference-priority-20261123-v14"

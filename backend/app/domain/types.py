@@ -4,17 +4,18 @@ from decimal import Decimal
 from enum import Enum
 from hashlib import sha256
 import json
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import AwareDatetime, BaseModel, Field, StrictBool, StrictInt, StrictStr
 
-from .money import MoneyRatio
+from .money import MoneyRatio, PriceRounding
 from .price_reference import SkuPriceReference
 
 
 Site = Literal["MY", "PH", "SG", "TH", "VN"]
-Source = Literal["loss_allocatable", "loss_pending", "blocked_allocatable", "blocked_pending", "void", "blocked_single", "loss_single"]
-PriceRounding = Literal["ROUND_HALF_UP", "ROUND_DOWN", "ROUND_UP"]
+BulkSource = Literal["loss_allocatable", "loss_pending", "blocked_allocatable", "blocked_pending"]
+BULK_SOURCES = get_args(BulkSource)
+Source = Literal[BulkSource, "void", "blocked_single", "loss_single"]
 DecisionStatus = Literal["不调价", "待处理", "待核验", "已核验"]
 FiniteDecimal = Annotated[Decimal, Field(allow_inf_nan=False)]
 

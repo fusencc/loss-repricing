@@ -337,7 +337,7 @@ def test_replay_checks_download_completion_after_successful_poll(source_files, d
 
 
 @pytest.mark.parametrize("defect", ["download_before_success", "reversed_polls"])
-def test_finance_timestamps_must_follow_batch_observation_order(source_files, defect):
+def test_out_of_order_finance_timestamps_preserve_complete_sources(source_files, defect):
     capture, evidence = source_files
     batch = capture["groups"][0]["batches"][0]
     if defect == "download_before_success":

@@ -7,7 +7,7 @@ GET /captures/{capture_id}：仅查询已保存文件，不重新请求ERP。
 POST /captures/{capture_id}/pricing-previews：使用已保存批量采集做只读算价。
 这些入口可主动访问真实ERP（历史文件读取除外），均需管理员权限。
 """
-from typing import Annotated, Literal
+from typing import Annotated
 from functools import wraps, partial
 from uuid import uuid4
 from time import monotonic
@@ -23,6 +23,7 @@ from app.adapters.erp_pricing import PricingEvidence
 from app.services.erp_pricing import (
     find_preview_reconciliation, load_pricing_preview, reconciliation_key, save_pricing_preview,
 )
+from app.domain.types import BulkSource
 from app.services.store import enqueue
 from app.api.auth import require_admin
 
@@ -102,7 +103,7 @@ def rates(request: Request):
 class CaptureQuery(BaseModel):
     # 未知参数必须在读取前拒绝，不能将原本有界的请求误当作全量采集。
     model_config = ConfigDict(extra='forbid')
-    source: Literal['loss_allocatable', 'loss_pending', 'blocked_allocatable', 'blocked_pending'] | None = None
+    source: BulkSource | None = None
 
 
 @router.post('/captures')

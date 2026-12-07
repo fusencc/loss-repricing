@@ -1,62 +1,7 @@
-# 钉钉机器人真实通知
+# 核对销售通知回执
 
-生产由四部门定时任务生成销售员业务通知，机器人按本批 ERP 姓名私聊。网页查阅与商品操作沿用网站的归属权限。
+在真实档案的 `notices.delivery_evidence` 中按本次通知的 `processQueryKey` 和收件人核对回执。历史联通测试保存在 `runtime/dingtalk-connection-check.json`。收到消息后，还要在对应的提价记录里核对商品和执行结果。
 
-## 当前通道
+姓名绑定有歧义时，用本项目的 `runtime/dingtalk_users.json` 与 ERP 负责人核对，再检查目标归属。管理员告警的收件人另由 `LR_DING_ALERT_USERID` 指定。
 
-使用独立应用“亏损提价助手”，调用官方 `POST /v1.0/robot/oToMessages/batchSend`，每条通知只给对应销售员 `userIds` 一人发送。`processQueryKey` 存为 Notice.task_id；回执通过 `GET /v1.0/robot/oToMessages/readStatus` 查询。同一收件人的 READ 才记已读；SUCCESS+UNREAD 才记送达。已受理及结果未知不重发。查询24小时内分级降频，不用工作通知接口，也不使用个人账号。
-
-应用凭据由该应用独立读取后保存在本机忽略的 `.env`（权限600），不随 Git 提交。真实通知只需要 clientId 和 clientSecret；corpId/agentId 仍属于原登录配置，不能把通知已接通表述为端内 SSO 已验收。
-
-官网合同：
-- https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches
-- https://open.dingtalk.com/document/development/chatbot-batch-query-the-read-status-of-messages
-
-## 本机常驻进程
-
-WSL `/home/developer/projects/loss-repricing` 内运行 `.venv/bin/python -m app.notification_worker`，PYTHONPATH 指向 backend。该进程只处理真实档案中已入队的通知，不扫描历史批次补建通知，不加载价格上传适配器，也不领取价格任务。现有只读网页继续独立运行。
-
-健康状态：`runtime/notification-worker-health.json`。正常每5秒刷新（外部请求超时会延后），含模式、开关和各投递状态数量。异常正文不写健康文件，只记异常类型。通知按当前账号与目标归属重新核对；没有绑定或有歧义时保留待处理及原因。 关闭钉钉投递时，队列仍核对当前归属。商品交接后，旧负责人已无可见条目的待发通知会取消。
-
-Windows 任务计划注册被系统拒绝访问，实际使用当前用户 HKCU Run 自启动：`LossRepricingDingTalkNotifications`。部署脚本位于 `%LOCALAPPDATA%/LossRepricing/Notifications/supervise-notifications.ps1`，源码为 `deploy/supervise-notifications.ps1`。单实例隐藏守护，通知进程退出后等待15秒自动拉起。修改源码后需同步部署脚本并重启守护。
-
-这台电脑需要开机、当前 Windows 用户已登录、网络和 WSL 可用。关机、注销、休眠期间不发送，恢复后从持久队列继续；这不是服务器24小时运行。正式模板标题为“亏损提价处理结果”，时间采用当前收件人记录中最近的处理时间（北京时间）；按“待处理、已提价、不调价”展示数量。待处理/待核验统一归入待处理，已核验对应已提价；2026-11-20暂停活动限制后不再单列“活动中”，历史活动拦截记录仍按待处理展示，不回写原判定。待处理明细逐条列出 SKU、站点、店铺 ID 和原因，无明细显示“无”。只包含发送前已核对当前权限的商品，来源文本转义后展示。底部查询下载链接由用户指定为 http://8.133.252.166:50003 。每次发送的完整标题及 Markdown 存入 send_intent 证据。
-
-## 早间推送时间（2026-11-26 更新）
-
-北京时间 08:00 前的新通知保留在持久待发队列，08:00 起按通知原入队时间逐条发送；08:00 后完成的任务仍照常推送，不设置晚间截止时间。不改变通知生成、收件人、内容、去重及结果未知不重发规则；已发送通知的回执查询不受早间延迟影响。管理员告警同样延后到 08:00。
-
-钉盘日志不跟随推送延迟：整轮待提交条目处理完后，主进程在同一事务中将日任务标记完成并记下待归档状态，再将本轮完整日志写入「TK亏损提价日志」。归档不等待销售员回执或全部价格核验；中断后重试原业务日归档，不重跑取数或提价。后台独立核验不会提前写入或反复刷新已发布日志。
-
-## 运行告警（仅常福生）
-
-真实运行使用 `LR_DING_ALERT_USERID` 指定的常福生账号接收「亏损提价运行告警」：定时已启用但 08:00 仍未入队或开始、取数后等待重试、任务失败、运行超过 60 分钟未结束、任务租约过期、后台轮询异常、钉盘日志写入失败。长时间未结束是排查提示，不等于确认卡死。告警不发给销售员或主管，未配置管理员 User ID 时保留待发，不改发他人。销售员正常业务结果通知不变。
-
-08:00 前发现的告警照常入队，08:00 后发送。按问题和任务（无任务时按业务日）去重，消息只含固定说明、发现时间和排查编号，不含原始异常正文。独立通知服务检查所绑定的真实档案；主调价进程暂停、重启或在取数、算价、归档时，通知服务仍可轮询队列和发送告警。告警不会更改任务状态、终止任务、暂停站点或重传价格。
-
-## 销售员通知（2026-11-26 更新）
-
-固定七人名单、名单日期调度及专用提交／零库存续跑入口已删除，不再维护七人的姓名与部门限制。普通任务按原有定时开关运行，历史记录查询、下载和已提交／结果未知的独立核验保留。
-
-四部门正式批次保存商品时同步按 ERP 销售员姓名入队，每人每批一张卡片。本人名下没有待提交或正在提交的商品即可发送，不等其他销售员或部门，也不等已受理或结果未知的请求核验；结果未知按原模板列为待处理，不会触发重传。投递用该姓名查询 `LR_RUNTIME_DIR/dingtalk_users.json` 的唯一启用 User ID。缺姓名或目录无法唯一匹配时，该组留在待发队列并记录原因。通用网页归属通知、主管升级和管理员告警各用原有收件人规则。
-
-服务器使用 `deploy/loss-repricing-notifications.service` 安装并启用 `loss-repricing-notifications`，它和主调价进程使用同一个真实档案，且不随主进程停启。服务读取 `/opt/loss-repricing/roster-notifications.env`；主进程和 API 仍使用原有 `deploy/dingtalk-notifications.conf` 配置片段。发布时一并启用独立服务并重启主进程，用 `notification-worker-health.json` 确认它在轮询。升级前若还有旧版 `refresh-pending.json`，先让旧版完成这些归档（或按原业务日使用 `app.services.morning_log` 入口补完）；新版把待归档状态保存在日任务中，不再读取旧标记。
-
-## 钉盘早班提价日志
-
-「集团二部每日数据 → TK亏损提价日志」由 `LR_DING_TK_MORNING_LOG_FOLDER` 及企业应用使用的 `LR_DING_TK_DRIVE_PARENT_ID` 指定，每天写入 `M.D早上运行日志.xlsx`。
-
-工作簿只有「明细」，列顺序为处理时间、销售员、SKU、商品ID、产品ID、店铺ID、站点、仓配、状态、原实际营销价、目标实际营销价、上传价、币种、轮次、处理说明。日志包含成功、待核验、待处理及不调价。商品ID对应 `item_id`，产品ID对应 `product_id`。时间显示为北京时间，编号和金额保留文本格式。
-
-02:00 早班执行结束后登记待归档，Worker 按当日登记的部门批次生成并发布日志。写入成功后清除待归档标记。网络异常或进程重启后可补写原日期。内容未变时复用本地工作簿和上传回执，内容变化时更新同名文件。企业应用在提交响应能确认目标文件时直接保存回执，缺少文件身份信息时补查文件。归档提交结果未知时保留发布意图和原始工作簿，核实远端结果后再处理。
-
-服务器 Worker 使用项目内的 systemd 配置片段加载亏损提价应用凭据。实际密钥和人员映射保存在服务器受限环境文件中。
-
-## 人员与验收范围
-
-用户已确认吴娟负责的商品 1732512893083550998，目标级归属已绑定吴娟的独立钉钉 userId，不赋予自动调价或修正权限。人员目录 `runtime/dingtalk_users.json` 中其余人员仅为候选绑定依据，尚不等于所有店铺/商品已确认归属。该归属用于通用批次及网页权限，四部门批次的私聊收件人直接取 ERP 姓名。
-
-给常福生的联通测试已查到真实 READ 回执，证据存于 `runtime/dingtalk-connection-check.json`。业务推送回执存于真实档案 notices.delivery_evidence；不要把送达或已读当成业务处理完成或价格生效。
-
-
-2026-11-20 新增管理员独立告警：`LR_DING_ALERT_USERID` 绑定常福生已核验的钉钉 userId。商品的 `trace.warnings` 以独立“亏损提价告警”机器人私聊发送，包含 SKU、站点、店铺及原因；每批独立去重，发送结果未知不重传，不按销售员归属改发，不做主管24小时升级。历史未知与不可售不阻断；合同/费用模型缺有效计算依据时不调价并告警，不列入待处理。
+[钉钉单聊发送接口](https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches) · [回执状态说明](https://open.dingtalk.com/document/development/chatbot-batch-query-the-read-status-of-messages)
