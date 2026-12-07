@@ -194,7 +194,6 @@ def _evaluate(snapshot: Snapshot, now: datetime, batch_problem) -> list[Decision
 
 
 def snapshot_problem(snapshot: Snapshot, now: datetime, required_business_date: date | None = None) -> tuple[str, str] | None:
-    # 作废轮有独立的候选来源。
     if not (REQUIRED_SOURCES | {'void', 'blocked_single', 'loss_single'}).intersection(snapshot.complete_sources):
         return "incomplete_sources", "ERP 尚无已知有效候选来源"
     return _snapshot_date_fx_problem(snapshot, now, required_business_date)

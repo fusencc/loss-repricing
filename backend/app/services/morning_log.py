@@ -16,7 +16,6 @@ from app.models import Batch, Execution, Item, Job, Ownership, UserAccount
 from app.services.decimal_display import format_decimal
 from app.services.erp_capture_store import write_json
 from app.services.store import stamp, BEIJING
-from app.services.void_schedule import void_job_key
 
 logger = logging.getLogger(__name__)
 
@@ -37,16 +36,16 @@ def _sheet(workbook, title, headers, rows):
         sheet.append(cells)
 
 
-def _records(factory, day, job_key):
+def _records(factory, day):
     from app.services.records import (combine_pricing_process, public_record, record_department,
                                       record_seller)
     with factory() as session:
         ownerships = {row.scope_key: row for row in session.scalars(select(Ownership))}
         names = dict(session.execute(select(UserAccount.id, UserAccount.display_name)).all())
         # 部门快照可达数 MB；每批只读一次，不能随每条商品重复传输、解码。
-        job = session.scalar(select(Job).where(Job.dedupe_key == job_key))
+        job = session.scalar(select(Job).where(Job.dedupe_key == f'daily:{day}'))
         if job is None or job.state != 'done':
-            raise ValueError(f'本轮尚无已完成任务：{job_key}')
+            raise ValueError(f'{day} 尚无已完成的早班任务')
         batch_ids = set(job.payload.get('department_batches', {}).values())
         if job.batch_id:
             batch_ids.add(job.batch_id)
@@ -106,16 +105,9 @@ def _save_book(config, day, filename, sheets):
     return filename
 
 
-def save_morning_log(config, day, *, factory, job_key=None):
-    job_key = job_key or f'daily:{day}'
-    label, period = {
-        f'daily:{day}': ('常规早班', '早上'),
-        void_job_key(day): ('早班作废', '早上作废'),
-        f'daily-void:{day}:1100': ('11:00 作废', '中午作废'),
-        f'daily-void:{day}:1800': ('18:00 作废', '晚上作废'),
-    }[job_key]
-    filename = f'{day.month}.{day.day}{period}运行日志.xlsx'
-    records = _records(factory, day, job_key)
+def save_morning_log(config, day, *, factory):
+    filename = f'{day.month}.{day.day}早上运行日志.xlsx'
+    records = _records(factory, day)
     details = []
     for record in records:
         key, decision = record['key'], record.get('decision') or {}
@@ -124,7 +116,7 @@ def save_morning_log(config, day, *, factory, job_key=None):
                         key['shop_id'], key['site'], key['warehouse'], record['status'],
                         format_decimal(decision.get('current_actual')), format_decimal(decision.get('target_actual')),
                         format_decimal(decision.get('upload_price')),
-                        (decision.get('trace') or {}).get('station_currency'), label, record['reason']))
+                        (decision.get('trace') or {}).get('station_currency'), '常规早班', record['reason']))
     return _save_book(config, day, filename, [('明细', DETAIL_HEADERS, details)])
 
 
@@ -232,12 +224,11 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description='生成并发布早班提价明细日志')
     parser.add_argument('day', type=date.fromisoformat)
-    parser.add_argument('--void', action='store_true', help='选择作废轮，默认选择常规早班')
     args = parser.parse_args(argv)
     config = get_settings()
     engine, factory = create_database(config.database_url)
     try:
-        filename = save_morning_log(config, args.day, factory=factory, job_key=void_job_key(args.day) if args.void else None)
+        filename = save_morning_log(config, args.day, factory=factory)
         publish_morning_log(config, filename)
     except Exception as exc:
         parser.exit(1, f'完整明细写入失败（{type(exc).__name__}）\n')

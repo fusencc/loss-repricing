@@ -10,7 +10,6 @@ from app.observability import current_context, event, valid_id
 BEIJING = timezone(timedelta(hours=8), name="Asia/Shanghai")
 ERP_RECONCILIATION_PREFIX = "erp-preview:"
 ERP_DEPARTMENT_RUN = "erp_department_run"
-ERP_VOID_RUN = "erp_void_run"
 DEFAULTS = dict(paused=False, paused_sites=[], pilot_shops=[], autonomous_enabled=False,
                 site_enabled=[], schedule_enabled=False)
 
@@ -110,9 +109,8 @@ def enqueue(factory, kind, payload, dedupe_key=None, *, retry_failed=False):
             return session.scalar(select(Job.id).where(Job.dedupe_key == dedupe_key))
 
 
-def claim_job(factory, owner, now, *, void_lane=False):
-    lane = Job.kind == ERP_VOID_RUN if void_lane else Job.kind != ERP_VOID_RUN
-    eligible = lane & or_(and_(Job.state == "queued", Job.lease_until <= now),
+def claim_job(factory, owner, now):
+    eligible = or_(and_(Job.state == "queued", Job.lease_until <= now),
                           and_(Job.state == "running", Job.lease_until < now))
     with transaction(factory) as session:
         job = session.execute(select(Job.id, Job.payload).where(eligible).order_by(Job.created_at).limit(1)).first()

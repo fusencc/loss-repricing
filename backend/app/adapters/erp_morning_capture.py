@@ -15,7 +15,7 @@ from app.adapters.erp_order_headers import _wait_sample_export
 from app.adapters.erp_pricing import MORNING_VERSION, MORNING_FILTERS, candidate_margin_limit
 
 
-def capture_morning(settings, created_day, directory, web_session, samples, *, progress=None, on_candidate_orders=None):
+def capture_morning(settings, created_day, directory, web_session, samples, *, progress=None):
     post, download = web_session
     groups, pending = [], {}
     seen, conflicts = set(), set()
@@ -104,9 +104,6 @@ def capture_morning(settings, created_day, directory, web_session, samples, *, p
         for row in group['rows']:
             counts[row['fields']['部门'] or '未分配'][group['source']] += 1
 
-    if on_candidate_orders:
-        # 延续早班与作废轮的订单号去重口径，包含未达到提价门槛的已采订单。
-        on_candidate_orders(seen)
     incomplete = [group['source'] for group in groups if not group['list_complete']]
     return dict(source_kind='erp_web_backend', source_version=MORNING_VERSION, acquisition_mode='bulk_download',
                 synthetic=False, sample_only=False, queried_at=queried, capture_complete=not incomplete, selection_complete=not incomplete,

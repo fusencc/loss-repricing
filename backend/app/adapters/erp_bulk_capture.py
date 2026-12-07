@@ -456,16 +456,15 @@ def _prune_roster_conflicts(groups):
 
 def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, max_polls=EXPORT_POLL_LIMIT, export_batch_size=1000,
                      max_orders=None, progress=None, salesperson=None, department=None, event_callback=None,
-                     roster_salespeople=None, void_order_ids=None, excluded_order_ids=(), dedupe_blocked=False,
-                     on_candidate_orders=None):
-    """默认采常规四组；传入作废订单号（包括空集合）时只导出该组财务。"""
+                     roster_salespeople=None, excluded_order_ids=(), dedupe_blocked=False):
+    """采集所选候选来源，默认采集常规四组。"""
     if client is not None and web_session is not None:
         raise ValueError('ERP客户端与网页会话不能同时指定')
-    if void_order_ids is None and source is not None and source not in SOURCES:
+    if source is not None and source not in SOURCES:
         raise ValueError('未知的ERP候选来源')
     if department is not None and department not in ERP_DEPARTMENTS:
         raise ValueError('未知的ERP采集部门')
-    sources = [VOID_SOURCE] if void_order_ids is not None else ([source] if source else list(SOURCES))
+    sources = [source] if source else list(SOURCES)
     if dedupe_blocked:
         sources.sort(key=lambda name: SOURCE_KINDS[name][0] != 'blocked')
     excluded_ids = set(excluded_order_ids)
@@ -526,7 +525,7 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
             if department is not None:
                 filters['departments'] = department
         groups.append({'source':name,'kind':kind,'status':status,'filters':filters,
-                       'endpoint':{'loss': LOSS_EXPORT, 'blocked': BLOCKED_LIST, 'void': ORDER_EXPORT}[kind],
+                       'endpoint':{'loss': LOSS_EXPORT, 'blocked': BLOCKED_LIST}[kind],
                        'rows':[],'loss_rows':[],'candidate_order_ids':[],'selected_orders':0,
                        'total':None,'error':None,'failed_pages':[],'files':[],'pages':[],
                        'list_complete':False,'stage':'not_attempted','batches':[],
@@ -546,10 +545,7 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
         name = group['source']
         group['stage'] = 'candidate_list'
         log_event('erp.stage', stage='pool')
-        if group['kind'] == 'void':
-            ids = sorted(set(void_order_ids))
-            group['total'] = len(ids)
-        elif group['kind'] == 'loss':
+        if group['kind'] == 'loss':
             raw = post(LOSS_EXPORT, group['filters'], binary=True)
             if roster_salespeople is None:
                 group['files'].append(_save_xlsx(folder, f'{name}-loss-orders.xlsx', raw))
@@ -769,15 +765,12 @@ def capture_erp_bulk(settings, *, source=None, client=None, web_session=None, ma
                 if group.get('list_error'):
                     group['stage'] = 'candidate_list_incomplete'
 
-            collect_lists_first = (dedupe_blocked or department is not None or roster_salespeople is not None
-                                   or on_candidate_orders is not None)
+            collect_lists_first = dedupe_blocked or department is not None or roster_salespeople is not None
             if collect_lists_first:
                 for group in groups:
                     read_list(group)
-                if roster_salespeople is not None and void_order_ids is None:
+                if roster_salespeople is not None:
                     _prune_roster_conflicts(groups)
-                if on_candidate_orders is not None:
-                    on_candidate_orders({order for group in groups for order in group['candidate_order_ids']})
                 blocked_ids = {order for group in groups if group['kind'] == 'blocked'
                                for order in group['candidate_order_ids'] if order not in excluded_ids} if dedupe_blocked else set()
                 for group in groups:

@@ -42,6 +42,21 @@ def test_job_completes_and_schedule_creates_only_one_daily_job(tmp_path):
     engine.dispose()
 
 
+def test_live_worker_starts_only_the_regular_loop(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    engine, factory, service = setup(tmp_path)
+    service.adapter = SimpleNamespace(mode='live')
+    worker = Worker(factory, service)
+    loops = []
+    monkeypatch.setattr(Worker, '_run_loop', lambda current, *_: loops.append(current))
+    try:
+        worker.run_forever()
+        assert loops == [worker]
+    finally:
+        engine.dispose()
+
+
 def test_schedule_starts_at_beijing_two(tmp_path):
     engine, factory, service = setup(tmp_path)
     update_settings(factory, {"schedule_enabled": True})
@@ -205,8 +220,7 @@ def test_former_roster_day_uses_regular_schedule_and_batch(tmp_path, monkeypatch
                               ding_tk_morning_log_folder='test')
     update_settings(factory, {'schedule_enabled': True})
     written_days = []
-    def write_log(worker, config, day, job_key):
-        assert job_key == f'daily:{day}'
+    def write_log(worker, config, day):
         assert service.calls == 1
         written_days.append(day.isoformat())
     monkeypatch.setattr(Worker, '_publish_log', write_log)

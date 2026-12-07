@@ -9,9 +9,8 @@ from hashlib import sha256
 import httpx
 
 from app.adapters.base import SourceUnavailable
-from app.adapters.erp_bulk_capture import ERP_DEPARTMENTS, _session, capture_erp_bulk
+from app.adapters.erp_bulk_capture import ERP_DEPARTMENTS, _session
 from app.adapters.erp_morning_capture import capture_morning
-from app.adapters.erp_void_capture import capture_void_departments
 from app.adapters.sales_auth import SalesAuth
 from app.adapters.erp_web import ErpAccountRateLimited
 from app.adapters.erp_rates import query_current_erp_fx
@@ -56,9 +55,8 @@ def filter_candidate_history(settings, targets, *, client=None, auth=None):
 
 
 def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, progress=None, on_department=None,
-                 departments_to_collect=None, business_date=None, void_directory=None, round_kind='regular',
-                 on_sample_warning=None, void_window=None, on_candidate_orders=None, previous_orders=None):
-    """按轮次采集早班或作废订单，共用部门算价流程；指定采集编号时回放。"""
+                 departments_to_collect=None, business_date=None, on_sample_warning=None):
+    """采集单产品订单并按部门算价；指定采集编号时回放。"""
     if departments_to_collect is None:
         departments_to_collect = ERP_DEPARTMENTS
     if capture_id is not None:
@@ -73,7 +71,7 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
     directory.mkdir(mode=0o700, parents=True)
     departments = []
     summary = {
-        'mode': 'department_capture', 'round_kind': round_kind, 'status': 'running', 'execution_allowed': False,
+        'mode': 'department_capture', 'status': 'running', 'execution_allowed': False,
         'department_order': list(departments_to_collect), 'departments': departments,
         'ready_prices': 0, 'artifact_dir': str(directory.resolve()),
     }
@@ -98,37 +96,9 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
             opening_fx = _capture_erp_fx(settings)
             if progress:
                 progress('阶段 1/2：采集本轮订单原表。')
-            if round_kind == 'void':
-                scope = [settings.environment, settings.adapter_mode, settings.erp_capture_bloc,
-                         settings.erp_capture_platform_id]
-                void_root = (void_directory or Path(settings.runtime_dir) / 'erp-void-exports') / sha256(
-                    json_artifact_bytes(scope)).hexdigest()
-                void_orders, void_reports = capture_void_departments(
-                    settings, void_window, departments_to_collect, web_session, void_root, progress=progress)
-                duplicates = void_orders.intersection(previous_orders()) if previous_orders else set()
-                nonnegative, needs_finance = set(), set()
-                for report in void_reports.values():
-                    known_nonnegative = set(report.get('nonnegative_order_ids', ()))
-                    nonnegative.update(known_nonnegative)
-                    needs_finance.update(set(report.get('order_ids', ())) - known_nonnegative)
-                margin_excluded = nonnegative - needs_finance - duplicates - set(samples)
-                write_json(directory / 'void-orders.json', {
-                    'start': void_window[0].isoformat(), 'end_exclusive': void_window[1].isoformat(),
-                    'departments': void_reports, 'order_ids': sorted(void_orders),
-                    'prior_round_duplicate_ids': sorted(duplicates),
-                })
-                summary['void_orders'] = len(void_orders)
-                summary['prior_round_duplicates'] = len(duplicates)
-                summary['void_nonnegative_orders_skipped'] = len(margin_excluded)
-                summary['void_departments'] = {name: report['status'] for name, report in void_reports.items()}
-                raw = capture_erp_bulk(settings, progress=progress, web_session=web_session,
-                                       void_order_ids=void_orders, excluded_order_ids=duplicates.union(samples, margin_excluded),
-                                       on_candidate_orders=on_candidate_orders)
-            else:
-                raw = capture_morning(settings, created_day=day - timedelta(days=1), directory=directory,
-                                      web_session=web_session, samples=samples, progress=progress,
-                                      on_candidate_orders=on_candidate_orders)
-                summary['morning_capture'] = raw['summary']
+            raw = capture_morning(settings, created_day=day - timedelta(days=1), directory=directory,
+                                  web_session=web_session, samples=samples, progress=progress)
+            summary['morning_capture'] = raw['summary']
             excluded = {order for group in raw['groups'] for order in group.get('excluded_candidate_order_ids', ())}
             raw['tk_sample_order_ids'] = sorted(excluded.intersection(samples))
             summary['tk_sample_list_count'] = len(samples)
@@ -145,10 +115,6 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                 capture = None
                 result = {'department': department, 'status': 'collecting', 'ready_prices': 0}
                 departments.append(result)
-                if round_kind == 'void' and void_reports[department]['status'] != 'complete':
-                    result.update(status='failed', reason='本部门作废订单名单未就绪')
-                    write_json(manifest, summary)
-                    continue
                 try:
                     capture = save_capture(settings.runtime_dir, scoped.pop(department))
                     if progress:

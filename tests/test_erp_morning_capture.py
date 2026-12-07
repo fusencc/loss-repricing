@@ -38,13 +38,12 @@ def test_single_product_sources_feed_department_finance(tmp_path):
         return [{'status': 'success', 'source': 'orderList', 'fileName': flag, 'id': i, 'downloadUrl': flag}
                 for i, flag in enumerate(data)]
 
-    recorded = set()
     raw = capture_morning(SimpleNamespace(erp_capture_platform_id='TK', erp_capture_bloc='集团二部'),
                           date(2026, 12, 2), tmp_path, (post, lambda flag: workbook(data[flag])),
-                          ['sample'], on_candidate_orders=recorded.update)
+                          ['sample'])
     assert requested == [dict(platformId='TK', timeType='createTime', startTime='2026-12-02',
                               endTime='2026-12-02', orderOptimizeList=['few', flag]) for flag in data]
-    assert recorded == {'B', 'N', 'sample', 'edge', 'bad', 'Z', 'overlap'}
+    assert set(raw['observed_order_ids']) == {'B', 'N', 'sample', 'edge', 'bad', 'Z', 'overlap'}
     assert raw['summary']['duplicate_order_ids'] == ['overlap']
     assert [g['candidate_order_ids'] for g in raw['groups']] == [['B'], ['N']]
     assert raw['groups'][1]['rejected_rows'][0]['orderid'] == 'bad'

@@ -79,9 +79,9 @@ Set-Location -LiteralPath 'D:\projects\loss-repricing'
 
 北京时间 02:00 起领取 `daily:YYYY-MM-DD`，处理前一自然日创建的禁发、非禁发 TK 单产品订单。独立作废任务已停止自动排队。当天开机晚于启动时刻时补排当日任务。取数尚未就绪，从失败起等待 5 分钟后重试；已过业务日的排队定时轮取消，已提交记录照常核验。每次启动采集，先查询 ERP 样品订单号并创建本轮 Excel 导出任务，随即采集费用、汇率和订单。各来源按订单号在导出财务前排除样品，Excel 在其他数据采完后下载。样品名单为空或抓取失败时，沿用同范围最近一次成功的非空名单（含当天）。没有历史名单时继续采集并提醒管理员。
 
-每一轮完成后，常规 worker 将该轮所有部门的完整明细写入 `LR_DING_TK_MORNING_LOG_FOLDER`。早班生成 `M.D早上运行日志.xlsx`。历史作废日志仍可查询和补归档。本地工作簿和回执保存在 `runtime/morning-logs/YYYY-MM-DD/`。
+早班完成后，Worker 将各部门明细写入 `LR_DING_TK_MORNING_LOG_FOLDER`，文件名为 `M.D早上运行日志.xlsx`。本地工作簿和回执保存在 `runtime/morning-logs/YYYY-MM-DD/`。
 
-发布失败保留待归档标记，重启后可以补写，不会重新提价。人工补写早班使用 `PYTHONPATH=backend .venv/bin/python -m app.services.morning_log YYYY-MM-DD`，作废早班追加 `--void`；上次钉盘提交结果未知时先核验，不自动重传。
+发布失败保留待归档标记，重启后可以补写，不会重新提价。人工补写早班使用 `PYTHONPATH=backend .venv/bin/python -m app.services.morning_log YYYY-MM-DD`；上次钉盘提交结果未知时先核验，不自动重传。
 
 worker和任务使用数据库租约与心跳；持久执行锁按平台、店铺、站点、产品ID、具体商品ID定位实际上传目标。源SKU改名或仓配变化不产生新锁，不能绕过未知执行或72小时保护；算价仍按源SKU严格匹配，不混算不同SKU亏损。顺序为：重新取数和判定 → 保存执行意图及目标锁并提交事务 → 上传 → 保存受理结果 → 查询实际价。
 

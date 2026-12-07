@@ -7,7 +7,7 @@ from sqlalchemy import or_, select, true, update
 from sqlalchemy.exc import IntegrityError
 from app.db import transaction
 from app.models import Job, WorkerLease
-from app.services.store import BEIJING, ERP_DEPARTMENT_RUN, ERP_VOID_RUN, claim_job, enqueue, settings_value, stamp, utcnow
+from app.services.store import BEIJING, ERP_DEPARTMENT_RUN, claim_job, enqueue, settings_value, stamp, utcnow
 from app.services.operation_alerts import enqueue_operation_alert
 from app.services.scheduled_departments import run_daily_departments
 from app.adapters.base import SourceUnavailable
@@ -15,10 +15,9 @@ from app.observability import bind_context, bind_sink, event, get_sink
 
 
 class Worker:
-    def __init__(self, factory, service, *, void_lane=False):
+    def __init__(self, factory, service):
         self.factory, self.service = factory, service
-        self.void_lane = void_lane
-        self.lease_name = 'worker-void' if void_lane else 'worker'
+        self.lease_name = 'worker'
         self.owner = str(uuid4())
         self.current_job = None
         self.last_archive_refresh = -1e10
@@ -77,8 +76,6 @@ class Worker:
         tick_started = time.monotonic()
         use_wall_clock = now is None
         now = time.time() if use_wall_clock else now
-        if self.void_lane and not self._live():
-            return
         acquired = self.acquire(now)
         if acquired != self._held_lease:
             event('worker.acquired' if acquired else 'worker.lease_lost')
@@ -89,24 +86,23 @@ class Worker:
         local = datetime.fromtimestamp(now, timezone.utc).astimezone(BEIJING)
         service_config = getattr(self.service, "config", None)
         day = local.date().isoformat()
-        if not self.void_lane and config['schedule_enabled'] and local.hour >= 2:
+        if config['schedule_enabled'] and local.hour >= 2:
             enqueue(self.factory, 'run', {'date': day}, f'daily:{day}')
-        # 常规 worker 统一发布已完成轮次的工作簿。
-        archive_due = not self.void_lane and now - self.last_archive_refresh >= 60
+        # 发布已完成早班的工作簿。
+        archive_due = now - self.last_archive_refresh >= 60
         archive_jobs = []
         if archive_due and service_config and service_config.ding_tk_morning_log_folder:
             with self.factory() as session:
                 archive_jobs = list(session.scalars(select(Job.id).where(
-                    Job.state == 'done', Job.kind.in_(('run', ERP_VOID_RUN)),
+                    Job.state == 'done', Job.kind == 'run',
                     Job.payload['archive_pending'].as_boolean() == true()).order_by(Job.created_at)))
-        job = claim_job(self.factory, self.owner, time.time() if use_wall_clock else now,
-                        void_lane=self.void_lane)
+        job = claim_job(self.factory, self.owner, time.time() if use_wall_clock else now)
         if job is not None:
             metadata = job.payload.get('_log_context', {})
             metadata = metadata if isinstance(metadata, dict) else {}
             with bind_context(job_id=job.id, **{k: metadata[k] for k in ('request_id', 'operation_id') if k in metadata}):
                 try:
-                    if self._run_job(job, now, tick_started) and not self.void_lane:
+                    if self._run_job(job, now, tick_started):
                         archive_jobs.append(job.id)
                 finally:
                     self.current_job = None
@@ -127,8 +123,7 @@ class Worker:
             scheduled_day = job.payload.get("date")
             current_time = now + (time.monotonic() - tick_started)
             current_day = datetime.fromtimestamp(current_time, timezone.utc).astimezone(BEIJING).date().isoformat()
-            daily = job.kind == ERP_VOID_RUN or (job.kind == 'run' and scheduled_day
-                                                 and job.dedupe_key == f'daily:{scheduled_day}')
+            daily = (job.kind == 'run' and scheduled_day and job.dedupe_key == f'daily:{scheduled_day}')
             extra = job.kind == ERP_DEPARTMENT_RUN
             service_config = getattr(self.service, "config", None)
             live = self._live()
@@ -197,8 +192,7 @@ class Worker:
         with self.factory() as session:
             job = session.get(Job, job_id)
             day = date.fromisoformat(job.payload['date'])
-            job_key = job.dedupe_key
-        error = self._publish_log(config, day, job_key)
+        error = self._publish_log(config, day)
         with transaction(self.factory) as session:
             current = session.get(Job, job_id, with_for_update=True)
             current.error = error
@@ -207,11 +201,11 @@ class Worker:
         if error:
             self._alert('archive_failed', job_id, job_id=job_id)
 
-    def _publish_log(self, config, day, job_key):
+    def _publish_log(self, config, day):
         from app.services.morning_log import publish_morning_log, save_morning_log
 
         try:
-            filename = save_morning_log(config, day, factory=self.factory, job_key=job_key)
+            filename = save_morning_log(config, day, factory=self.factory)
             publish_morning_log(config, filename)
         except Exception as exc:
             error_id = event('worker.morning_log_failed', exception=exc)
@@ -219,17 +213,7 @@ class Worker:
 
     def run_forever(self, poll_seconds=5, *, stop=None):
         stop = stop or Event()
-        void_thread = None
-        if self._live():
-            void = Worker(self.factory, self.service, void_lane=True)
-            void_thread = Thread(target=void._run_loop, args=(poll_seconds, stop), name='erp-void', daemon=True)
-            void_thread.start()
-        try:
-            self._run_loop(poll_seconds, stop)
-        finally:
-            stop.set()
-            if void_thread:
-                void_thread.join()
+        self._run_loop(poll_seconds, stop)
 
     def _run_loop(self, poll_seconds, stop):
         finished = Event()

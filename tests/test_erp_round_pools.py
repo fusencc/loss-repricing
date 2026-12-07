@@ -1,22 +1,12 @@
-"""离线覆盖双时段的真实采集、订单财务归属和统一算价路径。"""
-from datetime import datetime, timezone
-from decimal import Decimal
-import json
+"""离线覆盖常规候选去重与订单财务归属。"""
 
-import pytest
 
 from app.adapters import erp_bulk_capture as bulk
-from app.adapters.erp_order_loss import prepare_order_losses
 from app.adapters.erp_pricing import prepare_pricing
-from app.adapters.live_online_preparation import prepare_online_states
-from app.adapters.sales_batch_export import select_export_candidates
 from app.config import Settings
-from app.domain.engine import evaluate
 from app.services.erp_department_capture import department_captures
 from scripts.verify_erp_replay import check_originals
 from test_erp_bulk_capture import xlsx
-from test_erp_order_loss import inputs
-from test_live_online_preparation import sources
 
 
 class ExportSession:
@@ -42,57 +32,6 @@ class ExportSession:
         orders = self.batches[int(number) - 1]
         headers = list(self.finance[orders[0]])
         return xlsx(headers, [[self.finance[i][h] for h in headers] for i in orders])
-
-
-@pytest.mark.parametrize('margin,eligible', [('-0.01', True), ('0.00', False), ('0.01', False)])
-def test_void_order_finance_through_pricing_and_72h_protection(tmp_path, monkeypatch, margin, eligible):
-    template, native, catalog = inputs()
-    order = 'O1'
-    fields = dict(template['groups'][0]['rows'][0]['fields'], 订单状态='作废', 毛利='10', 修正毛利='10', 修正一次毛利=margin)
-    session = ExportSession({order: fields})
-    clock = datetime(2026, 11, 11, 1, tzinfo=timezone.utc)
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz):
-            return clock.astimezone(tz)
-    monkeypatch.setattr(bulk, 'datetime', Clock)
-    settings = Settings(_env_file=None, runtime_dir=tmp_path, erp_capture_bloc='GROUP')
-    capture = bulk.capture_erp_bulk(settings, void_order_ids=[order, order, 'sample'], excluded_order_ids=['sample'],
-                                    web_session=(session.post, session.download))
-    assert [p for p, _ in session.calls] == [bulk.ORDER_EXPORT, bulk.TASKS]
-    group, = capture['groups']
-    assert group['source'] == 'void' and group['status'] == 8 and group['rows'][0]['current_status_matches_source']
-    assert session.batches == [[order]] and capture['capture_complete']
-    capture.update(capture_id='C1', synthetic=True)
-    assert select_export_candidates(capture, {order}) == ({order: ('P1',)} if eligible else {})
-    _, targets, controls = sources()
-    controls['platform']['records'][0]['company_activity_locked'] = False
-    catalog['products'][0]['localMainSku'] = catalog['variants'][0]['localMainSku'] = targets[0]['main_sku']
-    catalog['variants'][0]['sellerSku'] = targets[0]['key']['sku']
-    prepared_order = prepare_order_losses(capture, native, catalog)
-    assert prepared_order['proofs'][order]['finance_refs'] == [{'source': 'void', 'row_index': 0}]
-    assert not prepared_order['issues']
-    fx = {'date': '2026-11-11', 'display_units_per_cny': {'CNY': '1', 'PHP': '9.5'},
-          'source_rates': {'CNY': '1', 'PHP': '0.1049'}, 'version': 'erp-current-config-usage-day-v1',
-          'ref': 'FX', 'queried_at': clock.isoformat(), 'source_effective_date': None,
-          'date_policy': 'current_config_on_usage_day', 'synthetic': True}
-    controls['current_fx'] = fx
-    for recent_count in (0, 1):
-        controls['official_history']['records']['I1']['count'] = recent_count
-        online = prepare_online_states(capture, targets, **controls)
-        prepared = prepare_pricing(capture, current_fx=fx, order_preparation=prepared_order, online_preparation=online)
-        assert prepared.report['evaluation_complete_sources'] == ['void']
-        assert not prepared.report['global_issues'] and not prepared.report['issues']
-        decisions = evaluate(prepared.snapshot, prepared.evaluated_at)
-        if not eligible:
-            assert not decisions and not prepared.snapshot.lines
-            continue
-        decision, = decisions
-        assert decision.trace['source_rows'][0]['source'] == 'void'
-        if recent_count:
-            assert not decision.ready and decision.reason_code == 'recent_price_change'
-        else:
-            assert decision.ready and decision.upload_price == Decimal('76.29') and decision.target_actual > 0
 
 
 def test_morning_filters_both_loss_groups_without_second_finance_observation(tmp_path):
@@ -124,83 +63,70 @@ def test_morning_filters_both_loss_groups_without_second_finance_observation(tmp
     assert [r['source'] for r in preview['references']['order_finance']['b4']] == ['blocked_allocatable']
 
 
-def test_empty_void_list_never_fetches_regular_pools(tmp_path):
-    session = ExportSession({})
-    capture = bulk.capture_erp_bulk(Settings(_env_file=None, runtime_dir=tmp_path), void_order_ids=[],
-                                    web_session=(session.post, session.download))
-    assert capture['capture_complete'] and not session.calls
-    assert [g['source'] for g in capture['groups']] == ['void']
+def test_finance_submits_batches_before_polling_and_preserves_batch_order(tmp_path):
+    from app.adapters import erp_bulk_capture as bulk
+
+    orders = ['A', 'B']
+    headers = ['订单编号', '订单状态', '平台', '集团', '部门', '毛利', '修正毛利', '修正一次毛利']
+    rows = {order: [order, '可配货', 'Tiktok', '集团二部', 'Tiktok一部', -1, -1, -1] for order in orders}
+    events = []
+    polls = 0
+
+    def post(path, body, **kwargs):
+        nonlocal polls
+        events.append(path)
+        if path == bulk.LOSS_EXPORT:
+            return xlsx(headers, rows.values())
+        if path == bulk.ORDER_EXPORT:
+            return f'下载任务【{body["orderIdList"][0]}】'
+        polls += 1
+        return [{'fileName': order, 'source': 'orderList', 'id': order,
+                 'status': 'processing' if order == 'A' and polls == 1 else 'success',
+                 'downloadUrl': order} for order in orders]
+
+    settings = Settings(_env_file=None, runtime_dir=tmp_path)
+    result = bulk.capture_erp_bulk(settings, source='loss_allocatable', export_batch_size=1,
+                                   web_session=(post, lambda key: xlsx(headers, [rows[key]])))
+    assert events == [bulk.LOSS_EXPORT, bulk.ORDER_EXPORT, bulk.ORDER_EXPORT, bulk.TASKS, bulk.TASKS]
+    assert [r['orderid'] for r in result['groups'][0]['rows']] == orders
+    assert result['capture_complete']
 
 
-@pytest.mark.parametrize('from_saved_capture', [False, True])
-def test_daily_void_finance_deduplicates_orders_seen_by_earlier_scheduled_rounds(tmp_path, monkeypatch, from_saved_capture):
-    from contextlib import nullcontext
-    from datetime import date, time
-    from types import SimpleNamespace
-    from sqlalchemy import select
-    from app.models import Job
-    from app.services import erp_workflow, scheduled_departments
-    from app.services.store import BEIJING, update_settings
-    from app.worker import Worker
-    from test_worker import setup
+def test_four_sources_keep_blocked_orders_and_exclude_only_void_before_finance(tmp_path):
+    from app.adapters import erp_bulk_capture as bulk
 
-    day = date(2026, 12, 1)
-    dept = bulk.ERP_DEPARTMENTS[0]
-    fields = {order: {'订单编号': order, '订单状态': '作废', '平台': 'Tiktok',
-                      '集团': 'GROUP', '部门': dept, '店铺': 'SHOPPH', '毛利': '0', '修正毛利': '0',
-                      '修正一次毛利': '-2' if order == 'sample' else '0', '商品SKU列表': 'same-skux1',
-                      '创建时间': '2026-11-30', 'item ID': 'P1', '订单属性': '正常订单',
-                      '销售员': 'A', '实体仓库名称': 'W'} for order in ('early', 'noon', 'sample', 'profitable')}
+    headers = ['订单编号', '订单状态', '平台', '集团', '部门', '毛利', '修正毛利', '修正一次毛利']
+    expected = {
+        4: (['common', 'void', 'loss-only'], ['common', 'void', 'blocked-only']),
+        3: (['pending-loss', 'pending-void'], ['pending-blocked', 'pending-void']),
+    }
+    submissions = {}
 
-    class MorningAndVoidSession(ExportSession):
-        def post(self, path, body, **kwargs):
-            if path == bulk.ORDER_EXPORT and 'orderOptimizeList' in body:
-                assert body['startTime'] == body['endTime'] == '2026-11-30'
-                ids = ['early'] if body['orderOptimizeList'] == ['few', 'delivery3'] else ['sample']
-                return super().post(path, {'orderIdList': ids})
-            return super().post(path, body, **kwargs)
+    def workbook(ids, status):
+        return xlsx(headers, [[order, bulk.STATUS_LABELS[status], 'Tiktok', '集团二部', 'Tiktok一部', -1, -1, -1]
+                              for order in ids])
 
-    erp = MorningAndVoidSession(fields)
-    engine, factory, service = setup(tmp_path)
-    service.config = Settings(_env_file=None, runtime_dir=tmp_path, erp_capture_bloc='GROUP')
-    service.factory = factory
-    service.adapter = SimpleNamespace(mode='live')
-    update_settings(factory, {'schedule_enabled': True})
+    def post(path, body, **kwargs):
+        if path == bulk.BLOCKED_LIST:
+            status = body['status']
+            ids = expected[status][1]
+            return {'records': [{'orderid': order, 'status': str(status), 'jzfh': '1', 'platform': 'Tiktok'}
+                                for order in ids], 'total': len(ids)}
+        if path == bulk.LOSS_EXPORT:
+            return workbook(expected[body['status']][0], body['status'])
+        if path == bulk.ORDER_EXPORT:
+            name = str(len(submissions))
+            submissions[name] = body['orderIdList']
+            return f'下载任务【{name}】'
+        return [{'fileName': name, 'source': 'orderList', 'id': name,
+                 'status': 'success', 'downloadUrl': name} for name in submissions]
 
-    def void_list(settings, window, departments, session, directory, **kwargs):
-        assert window[0].isoformat() == '2026-11-30T00:00:00+08:00'
-        assert window[1].isoformat() == '2026-12-01T00:00:00+08:00'
-        ids = {'early', 'noon', 'sample', 'profitable'}
-        return ids, {dept: {'status': 'complete', 'order_ids': sorted(ids),
-                            'nonnegative_order_ids': ['profitable']}}
-
-    monkeypatch.setattr(erp_workflow, '_session', lambda settings: nullcontext((erp.post, erp.download)))
-    monkeypatch.setattr(erp_workflow, 'ERP_DEPARTMENTS', (dept,))
-    monkeypatch.setattr(scheduled_departments, 'ERP_DEPARTMENTS', (dept,))
-    monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *a, **k: {})
-    monkeypatch.setattr(erp_workflow, '_capture_erp_fx', lambda settings: None)
-    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext((['sample', 'unrelated-sample'], [])))
-    monkeypatch.setattr(erp_workflow, 'capture_void_departments', void_list)
-    monkeypatch.setattr(erp_workflow, '_capture_erp_sources', lambda *a: (None, None))
-    monkeypatch.setattr(erp_workflow, '_prepare_evaluation', lambda *a, **k: lambda: {'status': 'completed', 'ready_prices': 0})
-    regular, void = Worker(factory, service), Worker(factory, service, void_lane=True)
-    try:
-        for worker, hour, wanted in ((regular, 5, ['early']), (void, 5, ['noon']), (void, 18, [])):
-            erp.batches.clear()
-            worker.tick(datetime.combine(day, time(hour), BEIJING).timestamp())
-            assert erp.batches == ([['early'], ['sample']] if worker is regular else [wanted] if wanted else [])
-            for manifest in (tmp_path / 'erp-workflows').glob('*/result.json'):
-                summary = json.loads(manifest.read_text())
-                assert summary['tk_sample_list_count'] == 2 and summary['tk_sample_orders'] == 1
-            if wanted == ['noon']:
-                archive, = (tmp_path / 'erp-workflows').glob('*/void-orders.json')
-                assert 'profitable' in json.loads(archive.read_text())['order_ids']
-            if worker is regular and from_saved_capture:
-                # 已有早班可从其原始采集归档读取，即使只持有采集编号。
-                path, = (tmp_path / 'erp-round-orders').glob('*.json')
-                path.unlink()
-        with factory() as session:
-            jobs = list(session.scalars(select(Job)))
-            assert len(jobs) == 2 and all(j.state == 'done' and j.batch_id is None for j in jobs)
-    finally:
-        engine.dispose()
+    settings = Settings(_env_file=None, runtime_dir=tmp_path)
+    result = bulk.capture_erp_bulk(settings, excluded_order_ids={'void', 'pending-void'},
+                                  web_session=(post, lambda name: workbook(
+                                      submissions[name], 4 if name in ('0', '2') else 3)))
+    assert list(submissions.values()) == [
+        ['common', 'loss-only'], ['pending-loss'], ['common', 'blocked-only'], ['pending-blocked']]
+    assert [group['excluded_candidate_order_ids'] for group in result['groups']] == [
+        ['void'], ['pending-void'], ['void'], ['pending-void']]
+    assert result['capture_complete']
