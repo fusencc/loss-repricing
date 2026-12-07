@@ -516,3 +516,18 @@ def test_operator_status_filter_includes_both_pending_states(client):
         rows = client.get('/api/items', params=selected + scope)
         assert rows.status_code == 200
         assert {row['id'] for row in rows.json()} == expected
+
+
+def test_price_stages_use_fx_from_refreshed_decision():
+    from app.services.records import price_stages
+
+    stages = price_stages(
+        {'current_actual': '100', 'target_actual': '110'},
+        {'station_currency': 'THB', 'fx_date': '2026-12-07',
+         'fx_rates': {'THB': '0.194'}, 'fx_rate_unit': 'cny_per_currency'},
+        {'fx_date': '2026-12-07', 'fx_rates': {'THB': '0.1931'}, 'fx_rate_unit': 'cny_per_currency'},
+        {'site': 'TH'},
+    )
+
+    assert stages['fx_date'] == '2026-12-07'
+    assert [row['cny'] for row in stages['rows']] == ['19.4', None, '21.34']

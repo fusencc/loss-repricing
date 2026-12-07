@@ -142,9 +142,13 @@ def price_stages(decision, trace, snapshot, item_key):
                       if all((row.get('key') or {}).get(k) == item_key.get(k) for k in KEY_FIELDS)}
         if len(currencies) == 1 and None not in currencies:
             currency = next(iter(currencies))
-    snapshot = snapshot or {}
-    rate = _decimal((snapshot.get('fx_rates') or {}).get(currency)) if currency else None
-    fx_unit = snapshot.get('fx_rate_unit')
+    # 原批次里的单条重算可以使用更新的汇率，展示必须匹配本条算价证据。
+    fx = snapshot or {}
+    if (currency in (trace.get('fx_rates') or {})
+            and trace.get('fx_rate_unit') in ('cny_per_currency', 'currency_per_cny')):
+        fx = trace
+    rate = _decimal((fx.get('fx_rates') or {}).get(currency)) if currency else None
+    fx_unit = fx.get('fx_rate_unit')
 
     def to_cny(amount):
         if amount is None or rate is None or rate <= 0:
@@ -190,7 +194,7 @@ def price_stages(decision, trace, snapshot, item_key):
     return {
         'currency': currency,
         'fx_rate': format_decimal(rate),
-        'fx_date': display_text(snapshot.get('fx_date')),
+        'fx_date': display_text(fx.get('fx_date')),
         'rows': rows,
     }
 
