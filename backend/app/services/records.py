@@ -95,6 +95,23 @@ def record_seller(item, batch, ownerships, names):
     return {'id': owner.owner_id, 'name': name} if name else {'id': None, 'name': '待分配'}
 
 
+def visible_record_owner(actor, item, batch, ownerships, names, active_ids, sales_user_ids):
+    # 已明确分配的商品优先；历史 ERP 记录依照已核实的外部账号 ID 匹配。
+    assignment = next((ownerships[key] for key in ownership_scopes(item.key) if key in ownerships), None)
+    if assignment:
+        if assignment.owner_id != 'admin' and assignment.owner_id not in active_ids:
+            return None
+        if assignment.owner_id == actor.id or (actor.role == 'manager' and assignment.supervisor_id == actor.id):
+            return {'id': assignment.owner_id, 'name': names.get(assignment.owner_id, '管理员')}
+        return None
+    owner = record_seller(item, batch, ownerships, names)
+    if (owner['id'] or '').startswith('erp:'):
+        external_id = sales_user_ids.get(owner['name'])
+        if external_id and actor.username == 'sales-sso:' + external_id:
+            return owner
+    return None
+
+
 # 展示名按用户口径：② 补亏损、③ 利润校验。③ 相对②的增加额即在线利润校正额，单列展示。
 STAGE_LABELS = (
     ('original', '① 原实际营销价'),
@@ -358,7 +375,7 @@ def combine_pricing_process(items):
 
 def department_records(session, department=None, *, mode=None, runtime_dir=None,
                        view='detail', seller=None, start=None, end=None, bindings=(),
-                       limit=None, offset=0, keyword='', status=None):
+                       limit=None, offset=0, keyword='', status=None, actor=None, sales_user_ids=None):
     """保存记录先按过程合并；详情可分页，完整导出不传 limit。"""
     # A batch snapshot can contain thousands of products. Read its display fields
     # once per batch instead of decoding the whole snapshot once per item.
@@ -380,6 +397,13 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
                                 mode=row.mode, snapshot={key: row._mapping[key] for key in fields})
         for row in session.execute(query)
     }
+    ownerships = {row.scope_key: row for row in session.scalars(select(Ownership))}
+    users = session.execute(select(UserAccount.id, UserAccount.display_name, UserAccount.active)).all()
+    names = {uid: name for uid, name, _ in users}
+    active_ids = {uid for uid, _, active in users if active}
+    sales_user_ids = sales_user_ids or {}
+    visible_owners = {}
+    restricted = actor is not None and actor.role != 'admin'
     # 部门目录只取归属字段；排序时不携带整份算价/订单证据。
     item_query = (select(Item.id, Batch.id.label('batch_id'), Item.key,
                         Item.decision['trace']['erp_department'].label('erp_department'),
@@ -394,6 +418,11 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
             continue
         scope = SimpleNamespace(key=row.key, decision={'trace': {
             'erp_department': row.erp_department, 'online_rows': row.online_rows or []}})
+        if restricted:
+            owner = visible_record_owner(actor, scope, batch, ownerships, names, active_ids, sales_user_ids)
+            if owner is None:
+                continue
+            visible_owners[row.id] = owner
         rows.append((row.id, batch, record_department(scope, batch)))
     departments = []
     selected = department
@@ -407,10 +436,13 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
             departments.append({'id': 'unassigned', 'name': '待确认部门', 'total': counts[None]})
         if department is not None and department not in {d['id'] for d in departments}:
             raise ValueError('所选部门不存在或已没有记录，请重新打开页面选择部门')
-        selected = department if department is not None else departments[0]['id']
+        if department is not None:
+            selected = department
+        elif restricted:
+            selected = next((d['id'] for d in departments if d['total'] > 0), departments[0]['id'])
+        else:
+            selected = departments[0]['id']
     selected_rows = [row for row in rows if ('department:' + row[2] if row[2] is not None else 'unassigned') == selected]
-    ownerships = {row.scope_key: row for row in session.scalars(select(Ownership))}
-    names = dict(session.execute(select(UserAccount.id, UserAccount.display_name)).all())
     # 统计和过程合并只读取归属、状态及方案键；完整金额证据只为首页最新成功行或所选详情读取。
     light_query = (select(Item.id, Item.batch_id, Item.key, Item.status, Item.reason,
         Item.updated_at, Item.decision['trace']['erp_department'].label('erp_department'),
@@ -429,7 +461,7 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
         light_query = light_query.where(Item.batch_id.in_(select(Batch.id).where(*batch_scope, *dates)))
     lightweight = {}
     selected_ids = {row[0] for row in selected_rows}
-    if view == 'seller':
+    if view == 'seller' or restricted:
         # 同部门同日的尝试仍需先合并；其他部门不必解码执行证据。
         ids = list(selected_ids)
         light_rows = (row for i in range(0, len(ids), 500)
@@ -441,8 +473,8 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
         decision = {k: row._mapping[k] for k in ('current_actual', 'target_actual', 'upload_price', 'reason_code')}
         scope = SimpleNamespace(key=row.key, decision=decision | {'trace': {'erp_department': row.erp_department}},
                                 status=row.status, reason=row.reason)
-        owner = record_seller(scope, batch, ownerships, names)
-        if not (owner['id'] or '').startswith('erp:'):
+        owner = visible_owners.get(row.id) or record_seller(scope, batch, ownerships, names)
+        if not restricted and not (owner['id'] or '').startswith('erp:'):
             owner = next((b['seller'] for b in bindings if b['key'] == row.key), owner)
         execution = (SimpleNamespace(state=row.state, response={'status': row.submit_status},
                        evidence={'row_status': row.row_status}) if row.state else None)
@@ -567,6 +599,9 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
         source = (saved.snapshot or {}).get('erp_roster_filter_log') or {}
         if (source and source.get('capture_complete') is False
                 and 'department:' + source['department'] == selected):
+            external_id = sales_user_ids.get(source.get('salesperson'))
+            if restricted and (not external_id or actor.username != 'sales-sso:' + external_id):
+                continue
             scope_issues.append({'salesperson': source['salesperson'], 'department': source['department'],
                 'business_date': saved.business_date, 'capture_id': source['capture_id'],
                 'reason': '采集未完成，三天调价保护数量无法确认'})

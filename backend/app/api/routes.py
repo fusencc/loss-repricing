@@ -1,6 +1,5 @@
 from collections import Counter
 from datetime import datetime
-import time
 from typing import Literal
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -10,13 +9,15 @@ from app.models import Batch, Item, Execution, Job, Protection, Audit, WorkerLea
 from app.db import transaction
 from app.services.store import settings_value, update_settings, enqueue, utcnow, stamp, BEIJING, current_items
 from app.services.store import ERP_RECONCILIATION_PREFIX, is_erp_reconciliation
-from app.api.auth import COOKIE, require_admin, require_user, make_session, password_matches
+from app.api.auth import COOKIE, require_admin, require_user, make_session, password_matches, sync_sales_user, limit_login
+from app.adapters.sales_auth import SalesAuthUnavailable, SalesCredentialsInvalid, authenticate_sales_user
 from app.services.coordination import can_access, verify_password, principal
 from app.models.coordination import UserAccount
 from app.api.coordination import can_view_item, item_collaboration
 from dataclasses import asdict
 
 router = APIRouter(prefix="/api")
+login_router = APIRouter()
 secured = APIRouter(dependencies=[Depends(require_user)])
 
 
@@ -121,40 +122,53 @@ def health(request: Request):
     return {"status": "ok", "mode": request.app.state.config.adapter_mode}
 
 
-@router.post("/auth/login")
+@login_router.post("/auth/login", dependencies=[Depends(limit_login)])
 def login(body: Login, request: Request, response: Response):
     config = request.app.state.config
-    address = request.client.host if request.client else "local"
-    now = time.monotonic()
-    attempts = request.app.state.login_attempts
-    # 本服务只有管理员登录，限制短时密码尝试；未持久化原始密码或请求正文。
-    recent = [t for t in attempts.get(address, []) if now - t < 300]
-    if len(recent) >= 10:
-        raise HTTPException(429, "尝试次数过多，请5分钟后再试")
-    user=None
-    if body.username == config.admin_username and password_matches(body.password, config.admin_password):
-        token=make_session(body.username,config.session_secret)
-        result={"id":"admin","username":body.username,"display_name":"管理员","role":"admin","can_correct":True}
+    username = body.username.strip()
+    if not username or not body.password:
+        raise HTTPException(401, "账号或密码不正确")
+    token = None
+    result = None
+    if username == config.admin_username:
+        if not password_matches(body.password, config.admin_password):
+            raise HTTPException(401, "账号或密码不正确")
+        token = make_session(username, config.session_secret)
+        result = {"id": "admin", "username": username, "display_name": "管理员", "role": "admin", "can_correct": True}
     else:
         with request.app.state.factory() as session:
-            user=session.scalar(select(UserAccount).where(UserAccount.username==body.username))
-            if not user or not user.active or not verify_password(body.password,user.password_hash):
-                attempts[address]=recent+[now]
-                raise HTTPException(401,"账号或密码不正确")
-            token=make_session(user.username,config.session_secret,user.id,user.session_version)
-            result=asdict(principal(user))
-    attempts.pop(address,None)
-    response.set_cookie(COOKIE,token,httponly=True,secure=config.secure_cookie,samesite="strict",max_age=28800,path="/")
+            user = session.scalar(select(UserAccount).where(UserAccount.username == username))
+            if user is not None:
+                if not user.active:
+                    raise HTTPException(401, "账号或密码不正确")
+                if user.password_hash and not user.username.startswith('sales-sso:'):
+                    if not verify_password(body.password, user.password_hash):
+                        raise HTTPException(401, "账号或密码不正确")
+                    token = make_session(user.username, config.session_secret, user.id, user.session_version)
+                    result = asdict(principal(user))
+    if token is None:
+        try:
+            profile = authenticate_sales_user(config.sales_login_origin, username, body.password)
+        except SalesCredentialsInvalid:
+            raise HTTPException(401, "账号或密码不正确") from None
+        except SalesAuthUnavailable:
+            raise HTTPException(503, "销售系统登录验证暂不可用，请稍后重试") from None
+        user_id, canonical_username, session_version, actor = sync_sales_user(
+            request.app.state.factory, profile, admin_ids=config.sales_admin_ids
+        )
+        token = make_session(canonical_username, config.session_secret, user_id, session_version)
+        result = asdict(actor)
+    response.set_cookie(COOKIE, token, httponly=True, secure=config.secure_cookie or request.url.scheme == "https", samesite="strict", max_age=28800, path="/")
     return result
 
 
 
-@secured.get("/auth/me")
+@login_router.get("/auth/me")
 def me(user=Depends(require_user)):
     return asdict(user)
 
 
-@secured.post("/auth/logout")
+@login_router.post("/auth/logout", dependencies=[Depends(require_user)])
 def logout(response: Response):
     response.delete_cookie(COOKIE, path="/")
     return {"ok": True}
@@ -213,34 +227,46 @@ def batch_source_issues(batch_id: str, request: Request,
         return {"total": len(issues), "items": issues[offset:offset + limit]}
 
 
-@router.get("/records/stream")
+@secured.get("/records/stream")
 async def records_stream(request: Request, department: str | None = Query(None, max_length=200)):
-    """与免登录日志相同的只读范围；推送合并缓存后的人员摘要，不执行改价。"""
+    """按当前登录身份隔离的实时只读推送；管理员看全部，销售仅看本人负责记录。"""
     from app.services.records_stream import records_payload, stream_response
     factory = request.app.state.factory
-    return await stream_response(request, lambda: records_payload(factory, department, runtime_dir=request.app.state.config.runtime_dir))
+    runtime_dir = request.app.state.config.runtime_dir
+    return await stream_response(request, lambda: records_payload(factory, department, runtime_dir=runtime_dir, actor=require_user(request),
+        sales_user_ids=request.app.state.config.sales_user_ids))
 
 
-@router.get('/records/summary')
-def records_summary(request: Request, department: str | None = None, view: str = 'summary'):
+@secured.get('/records/summary')
+def records_summary(request: Request, department: str | None = None, view: str = 'summary', actor=Depends(require_user)):
     from fastapi.responses import Response
     from app.services.records_stream import records_payload
-    return Response(records_payload(request.app.state.factory, department,
-        runtime_dir=request.app.state.config.runtime_dir,
-        view='directory' if view == 'directory' else 'summary'), media_type='application/json')
+    try:
+        payload = records_payload(
+            request.app.state.factory,
+            department,
+            runtime_dir=request.app.state.config.runtime_dir,
+            view='directory' if view == 'directory' else 'summary',
+            actor=actor, sales_user_ids=request.app.state.config.sales_user_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from None
+    return Response(payload, media_type='application/json')
 
 
-@router.get("/records")
+@secured.get("/records")
 def records(request: Request, department: str | None = Query(None, max_length=200),
             seller: str | None = None, start: str | None = None, end: str | None = None,
-            limit: int | None = None, offset: int = 0, keyword: str = '', status: str | None = None, view: str = 'detail'):
-    """免登录部门日志，仅投影保存数据；管理接口保持独立认证。"""
+            limit: int | None = None, offset: int = 0, keyword: str = '', status: str | None = None,
+            view: str = 'detail', actor=Depends(require_user)):
+    """按当前登录身份隔离的部门日志，仅投影保存数据；管理员看全部，销售仅看本人负责记录。"""
     from app.services.records import department_records
     with request.app.state.factory() as session:
         try:
             return department_records(session, department, runtime_dir=request.app.state.config.runtime_dir,
                                       seller=seller, start=start, end=end, limit=limit, offset=offset,
-                                      keyword=keyword, status=status, view='seller' if view == 'seller' else 'detail')
+                                      keyword=keyword, status=status, view='seller' if view == 'seller' else 'detail',
+                                      actor=actor, sales_user_ids=request.app.state.config.sales_user_ids)
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from None
 
@@ -342,4 +368,5 @@ def contracts(request: Request):
     return {"mode": request.app.state.config.adapter_mode, **request.app.state.adapter.readiness()}
 
 
+router.include_router(login_router)
 router.include_router(secured)

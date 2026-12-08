@@ -81,6 +81,7 @@ def test_daily_archive_to_public_records_with_mixed_receipts(department, departm
         'admin_password': 'offline-fixture', 'session_secret': 's' * 32, 'live_submit_enabled': False})
     monkeypatch.setattr('app.main.build_adapter', lambda _: service.adapter)
     with TestClient(create_app(cfg)) as client:
+        assert client.post('/api/auth/login', json={'username': 'admin', 'password': 'offline-fixture'}).status_code == 200
         def records():
             response = client.get('/api/records', params={'department': 'department:' + scope['department']})
             assert response.status_code == 200

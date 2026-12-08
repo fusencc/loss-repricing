@@ -64,6 +64,8 @@ def users(request:Request):
     with request.app.state.factory() as s: return [user_view(u) for u in s.scalars(select(UserAccount))]
 @router.post('/users',dependencies=[Depends(require_admin)])
 def create_user(body:UserCreate,request:Request):
+    if body.username.strip().lower().startswith('sales-sso:'):
+        raise HTTPException(409, '销售系统账号由首次登录创建')
     if body.username in {'admin',request.app.state.config.admin_username}: raise HTTPException(409,'保留的管理员账号')
     data=body.model_dump(); password=data.pop('password')
     row=UserAccount(id=str(uuid4()),**data,password_hash=hash_password(password),session_version=1,created_at=stamp(),updated_at=stamp())
@@ -79,6 +81,8 @@ def patch_user(user_id:str,body:UserPatch,request:Request):
             if not row: raise HTTPException(404,'账号不存在')
             data=body.model_dump(exclude_unset=True)
             if any(data.get(k) is None for k in ['display_name','password','role','active','can_correct'] if k in data): raise HTTPException(422,'字段不可为空')
+            if row.username.startswith('sales-sso:') and data.keys() - {'active', 'dingtalk_userid'}:
+                raise HTTPException(422, '外部销售账号仅可修改启用状态和钉钉绑定')
             if 'password' in data: row.password_hash=hash_password(data.pop('password'))
             for k,v in data.items(): setattr(row,k,v)
             row.session_version+=1;row.updated_at=stamp();s.flush()
@@ -247,5 +251,5 @@ def ding_login(body:DingLogin,request:Request,response:Response):
         if not user or not user.active:raise HTTPException(403,'钉钉账号未预先绑定有效本地用户')
         token=make_session(user.username,c.session_secret,user.id,user.session_version)
         result=asdict(principal(user))
-    response.set_cookie(COOKIE,token,httponly=True,secure=c.secure_cookie,samesite='strict',max_age=28800,path='/')
+    response.set_cookie(COOKIE,token,httponly=True,secure=c.secure_cookie or request.url.scheme == 'https',samesite='strict',max_age=28800,path='/')
     return result

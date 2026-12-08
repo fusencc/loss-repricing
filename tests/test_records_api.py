@@ -39,6 +39,7 @@ def client(tmp_path):
                 session.add(Ownership(id=f'o{i}', scope_key=scope_key(k['platform'], k['shop_id'], k['site']),
                     platform=k['platform'], shop_id=k['shop_id'], site=k['site'],
                     owner_id='seller-1', autonomous=False))
+        assert client.post('/api/auth/login', json={'username': 'admin', 'password': 'test-local-password'}).status_code == 200
         yield client
 
 
@@ -107,7 +108,7 @@ def test_record_exposes_only_saved_vietnam_rounding_gap(client, upload, amount, 
     assert record['reason'] == '站点价格档位导致实际价无效或超出误差容限'
 
 
-def test_department_records_are_public_but_management_remains_protected(client):
+def test_department_records_require_login_and_admin_sees_all(client):
     response = client.get('/api/records')
     assert response.status_code == 200
     data = response.json()
@@ -117,10 +118,14 @@ def test_department_records_are_public_but_management_remains_protected(client):
     assert data['total'] == 2 and data['shops'] == 2
     assert data['counts'] == {'待处理': 1, '已核验': 1}
     assert data['items'][0]['id'] == 'i3'
-    assert client.get('/api/auth/me').status_code == 401
-    assert client.get('/api/settings').status_code == 401
-    assert client.get('/api/items/i3').status_code == 401
-    assert client.post('/api/items/i3/reevaluate', json={}).status_code == 401
+    with TestClient(client.app) as anon:
+        assert anon.get('/api/records').status_code == 401
+        assert anon.get('/api/records/summary').status_code == 401
+        assert anon.get('/api/records/stream').status_code == 401
+        assert anon.get('/api/auth/me').status_code == 401
+        assert anon.get('/api/settings').status_code == 401
+        assert anon.get('/api/items/i3').status_code == 401
+        assert anon.post('/api/items/i3/reevaluate', json={}).status_code == 401
 
 
 def test_department_switch_and_unassigned_are_explicit(client):

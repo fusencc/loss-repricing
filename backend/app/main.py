@@ -12,6 +12,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from app.config import get_settings, PROJECT_ROOT
 from app.db import Base, create_database
 from app.adapters.file import FileAdapter
+from app.api.auth import LoginAttempts
 from app.api.routes import router
 from app.services.execution import PricingService
 from app.observability import configure_logging, bind_context, bind_sink, event, valid_id
@@ -72,7 +73,7 @@ def _create_app(config, sink):
     app.add_middleware(_SafeGZipMiddleware, minimum_size=1024, compresslevel=5)
     app.state.config, app.state.engine, app.state.factory = config, engine, factory
     app.state.adapter, app.state.service = adapter, PricingService(factory, adapter, config)
-    app.state.login_attempts = {}
+    app.state.login_attempts = LoginAttempts()
     app.state.log_sink = sink
 
     @app.exception_handler(RequestValidationError)

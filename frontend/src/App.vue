@@ -74,6 +74,8 @@ const credentials = ref({ username: '', password: '' })
 const loginError = ref('')
 const loginBusy = ref(false)
 const healthMode = ref('')
+const readOnly = ref(false)
+const passwordLoginAvailable = window.isSecureContext
 const overview = ref<Overview | null>(null)
 const batches = ref<Batch[]>([])
 const activeBatch = ref<(Batch & { items: Item[] }) | null>(null)
@@ -142,14 +144,8 @@ function endSession() {
   closeItem()
 }
 async function init() {
-  // 销售记录首页直接读取公开展示接口，不请求登录状态或钉钉认证配置。
-  if (page.value === 'records') {
-    initialized.value = true
-    try { healthMode.value = (await api.get<{ mode: string }>('/health')).data.mode } catch { /* 记录页独立提示取数失败 */ }
-    return
-  }
-  const health = api.get<{ mode: string }>('/health')
-    .then(response => { healthMode.value = response.data.mode })
+  const health = api.get<{ mode: string; read_only?: boolean }>('/health')
+    .then(response => { healthMode.value = response.data.mode; readOnly.value = !!response.data.read_only })
     .catch(() => undefined)
   try {
     await setPrincipal()
@@ -158,12 +154,12 @@ async function init() {
   } finally {
     initialized.value = true
   }
-  try { dingConfig.value = (await api.get('/auth/dingtalk-config')).data } catch { /* 本地账号仍可登录 */ }
+  try { dingConfig.value = (await api.get('/auth/dingtalk-config')).data } catch { /* 本地或销售系统账号仍可登录 */ }
   await health
-  if (username.value) await loadPage()
+  if (username.value && page.value !== 'records') await loadPage()
 }
 async function login() {
-  if (loginBusy.value || !credentials.value.username.trim() || !credentials.value.password) return
+  if (!passwordLoginAvailable || loginBusy.value || !credentials.value.username.trim() || !credentials.value.password) return
   loginError.value = ''
   loginBusy.value = true
   try {
@@ -172,7 +168,7 @@ async function login() {
     })
     await setPrincipal()
     credentials.value.password = ''
-    await loadPage()
+    if (page.value !== 'records') await loadPage()
   } catch (error) {
     loginError.value = errorMessage(error)
   } finally {
@@ -371,7 +367,7 @@ function reevaluate(id: Identifier, note: string) {
 }
 
 async function poll() {
-  if (document.hidden || !username.value || polling) return
+  if (document.hidden || !username.value || page.value === 'records' || polling) return
   polling = true
   try {
     const currentRequest = pageRequest
@@ -425,25 +421,26 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <RecordsPage v-if="page === 'records'" :mode="mode" />
-  <main v-else-if="!initialized" class="login-shell"><p class="startup">正在连接运营工作台…</p></main>
+  <main v-if="!initialized" class="login-shell"><p class="startup">正在连接运营工作台…</p></main>
   <main v-else-if="!username" class="login-shell">
     <div class="login-card motion-page">
       <div class="brand-mark"><el-icon><DataAnalysis /></el-icon></div>
       <p class="eyebrow">电商运营 · 销售协作入口</p>
       <h1>亏损补亏工作台</h1>
-      <p class="muted">登录后查看调价批次、处理异常和核验结果。</p>
+      <p class="muted">销售员请直接使用公司销售系统账号密码登录，管理员使用管理账号登录。</p>
       <span v-if="mode" class="mode-pill" :class="`mode-${mode}`">{{ modeLabel(mode) }}</span>
-      <el-form class="login-form" label-position="top" @submit.prevent="login">
-        <el-form-item label="账号"><el-input v-model="credentials.username" autocomplete="username" placeholder="请输入账号" /></el-form-item>
+      <el-alert v-if="!passwordLoginAvailable" title="请用 HTTPS 地址打开工作台后登录" type="warning" :closable="false" />
+      <el-form v-else class="login-form" label-position="top" @submit.prevent="login">
+        <el-form-item label="账号"><el-input v-model="credentials.username" autocomplete="username" placeholder="请输入销售系统账号或管理员账号" /></el-form-item>
         <el-form-item label="密码"><el-input v-model="credentials.password" type="password" autocomplete="current-password" placeholder="请输入密码" show-password /></el-form-item>
         <el-alert v-if="loginError" :title="loginError" type="error" show-icon :closable="false" />
         <el-button class="login-button" type="primary" native-type="submit" :loading="loginBusy" :disabled="!credentials.username.trim() || !credentials.password">登录工作台</el-button>
       </el-form>
       <el-button class="login-button" :disabled="!dingConfig.enabled || loginBusy" @click="dingLogin">钉钉账号登录</el-button>
-      <p class="muted">{{ dingConfig.message || (dingConfig.enabled ? '已绑定的账号可在钉钉内免登。' : '钉钉免登未配置；请使用分配的独立账号。') }}</p>
+      <p class="muted">{{ dingConfig.message || (dingConfig.enabled ? '已绑定的账号可在钉钉内免登。' : '销售员直接使用销售系统账号密码登录，无需注册。') }}</p>
     </div>
   </main>
+  <RecordsPage v-else-if="page === 'records'" :key="principal?.id || username" :mode="mode" :principal="principal" :read-only="readOnly" @logout="logout" />
 
   <div v-else class="app-shell">
     <aside class="sidebar">

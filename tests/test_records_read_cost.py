@@ -58,8 +58,9 @@ def test_unchanged_database_does_not_rebuild_view_after_thirty_seconds(client, t
     module['create_records_app'].__globals__['department_records'] = counted
     clock = [100.0]
     monkeypatch.setattr('time.monotonic', lambda: clock[0])
-    app = module['create_records_app'](tmp_path / 'records.db', tmp_path / 'bindings.json')
+    app = module['create_records_app'](tmp_path / 'records.db', tmp_path / 'bindings.json', config=client.app.state.config)
     with TestClient(app) as standalone:
+        standalone.cookies.update(client.cookies)
         first = standalone.get('/api/records').json()
         clock[0] += 31
         assert standalone.get('/api/records').json() == first
@@ -85,8 +86,9 @@ def test_cached_view_stays_responsive_during_another_refresh(client, tmp_path, m
             assert release.wait(10)
         return original(session, department, **kwargs)
     module['create_records_app'].__globals__['department_records'] = slow
-    app = module['create_records_app'](tmp_path / 'records.db', tmp_path / 'bindings.json')
+    app = module['create_records_app'](tmp_path / 'records.db', tmp_path / 'bindings.json', config=client.app.state.config)
     with TestClient(app) as standalone, ThreadPoolExecutor(max_workers=2) as pool:
+        standalone.cookies.update(client.cookies)
         first = standalone.get('/api/records').json()
         clock[0] += 6
         pending = pool.submit(standalone.get, '/api/records?department=department:Tiktok五部')
@@ -103,8 +105,9 @@ def test_continuous_commits_are_coalesced_for_five_seconds(client, tmp_path, mon
     module = run_path(str(Path(__file__).resolve().parents[1] / 'deploy/serve-records-live.py'))
     clock = [100.0]
     monkeypatch.setattr('time.monotonic', lambda: clock[0])
-    app = module['create_records_app'](tmp_path / 'records.db', tmp_path / 'bindings.json')
+    app = module['create_records_app'](tmp_path / 'records.db', tmp_path / 'bindings.json', config=client.app.state.config)
     with TestClient(app) as standalone:
+        standalone.cookies.update(client.cookies)
         first = standalone.get('/api/records').json()
         with client.app.state.factory.begin() as session:
             session.get(Batch, 'b0').mode = 'live'

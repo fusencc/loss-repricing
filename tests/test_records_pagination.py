@@ -81,9 +81,10 @@ def test_standalone_readonly_service_forwards_pagination_and_search(client, tmp_
     with client.app.state.factory.begin() as session:
         session.get(Batch, 'b3').mode = 'live'
     module = run_path(str(Path(__file__).resolve().parents[1] / 'deploy/serve-records-live.py'))
-    app = module['create_records_app'](tmp_path / 'records.db', tmp_path / 'bindings.json')
+    app = module['create_records_app'](tmp_path / 'records.db', tmp_path / 'bindings.json', config=client.app.state.config)
     params = dict(department='department:Tiktok一部', seller='seller:seller-1', start='2026-11-17', end='2026-11-17')
     with TestClient(app) as standalone:
+        standalone.cookies.update(client.cookies)
         params['view'] = 'seller'
         first = standalone.get('/api/records', params=params | {'limit': 10}).json()
         assert 'departments' not in first

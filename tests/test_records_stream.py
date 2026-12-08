@@ -120,7 +120,9 @@ def test_real_http_stream_delivers_changes_without_waiting_for_connection_close(
     thread.start()
     try:
         with httpx.stream('GET', f'http://127.0.0.1:{port}/api/records/stream',
-                          params={'department': 'department:Tiktok一部'}, timeout=10, trust_env=False) as response:
+                          params={'department': 'department:Tiktok一部'},
+                          cookies={'lr_session': client.cookies.get('lr_session')},
+                          timeout=10, trust_env=False) as response:
             assert response.status_code == 200
             lines = response.iter_lines()
 
@@ -161,7 +163,7 @@ def test_standalone_live_stream_matches_poll_projection_and_display_bindings(cli
     create_app = run_path(str(Path(__file__).resolve().parents[1] / 'deploy/serve-records-live.py'))['create_records_app']
     now = 100.0
     monkeypatch.setitem(create_app.__globals__, 'time', SimpleNamespace(monotonic=lambda: now))
-    app = create_app(tmp_path / 'records.db', bindings)
+    app = create_app(tmp_path / 'records.db', bindings, config=client.app.state.config)
     department = {'department': 'department:Tiktok一部'}
 
     async def first_frame(request, read_payload, initial):
@@ -169,6 +171,8 @@ def test_standalone_live_stream_matches_poll_projection_and_display_bindings(cli
 
     monkeypatch.setattr('app.services.records_stream.record_events', first_frame)
     with TestClient(app) as standalone:
+        assert standalone.get('/api/records').status_code == 401
+        standalone.cookies.update(client.cookies)
         polled = standalone.get('/api/records', params=department)
         assert polled.json()['items'][0]['seller'] == binding['seller']
         response = standalone.get('/api/records/stream', params=department)

@@ -104,10 +104,10 @@ async function changePassword() {
 async function editUser(row: UserAccount) {
   await perform(() =>
     api.patch(`/users/${row.id}`, {
-      display_name: row.display_name,
-      role: row.role,
+      ...(row.username.startsWith('sales-sso:') ? {} : {
+        display_name: row.display_name, role: row.role, can_correct: row.can_correct,
+      }),
       active: row.active,
-      can_correct: row.can_correct,
       dingtalk_userid: row.dingtalk_userid || null,
     }),
   )
@@ -186,12 +186,14 @@ onMounted(load)
         <el-table-column prop="username" label="账号" />
         <el-table-column label="姓名">
           <template #default="{ row }">
-            <el-input v-model="row.display_name" />
+            <span v-if="row.username.startsWith('sales-sso:')">{{ row.display_name }}</span>
+            <el-input v-else v-model="row.display_name" />
           </template>
         </el-table-column>
         <el-table-column label="角色">
           <template #default="{ row }">
-            <el-select v-model="row.role">
+            <span v-if="row.username.startsWith('sales-sso:')">{{ row.role === 'admin' ? '管理员' : '销售员' }}</span>
+            <el-select v-else v-model="row.role">
               <el-option label="销售员" value="sales" />
               <el-option label="主管" value="manager" />
             </el-select>
@@ -209,7 +211,7 @@ onMounted(load)
         </el-table-column>
         <el-table-column label="本人修正权限" width="120">
           <template #default="{ row }">
-            <el-checkbox v-model="row.can_correct" />
+            <el-checkbox v-model="row.can_correct" :disabled="row.username.startsWith('sales-sso:')" />
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150">
@@ -217,7 +219,7 @@ onMounted(load)
             <el-button link type="primary" @click="editUser(row)">
               保存
             </el-button>
-            <el-button link @click="openPassword(row)">修改密码</el-button>
+            <el-button v-if="!row.username.startsWith('sales-sso:')" link @click="openPassword(row)">修改密码</el-button>
           </template>
         </el-table-column>
       </el-table>

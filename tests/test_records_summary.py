@@ -117,8 +117,9 @@ def test_standalone_summary_cache_rolls_over_at_beijing_midnight(client, tmp_pat
     monkeypatch.setattr('app.services.records.datetime', fake_date)
     with client.app.state.factory.begin() as session:
         session.get(Batch, 'b3').mode = 'live'
-    app = module['create_records_app'](tmp_path / 'records.db', tmp_path / 'bindings.json')
+    app = module['create_records_app'](tmp_path / 'records.db', tmp_path / 'bindings.json', config=client.app.state.config)
     with TestClient(app) as standalone:
+        standalone.cookies.update(client.cookies)
         before = standalone.get('/api/records/summary').json()
         assert before['today_total'] == 1
         day[0] = '2026-11-18'

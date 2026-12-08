@@ -19,6 +19,17 @@ class Settings(BaseSettings):
     runtime_dir: Path = PROJECT_ROOT / "runtime"
     admin_username: str = "admin"
     admin_password: str = ""
+    sales_login_origin: str = ""
+    sales_user_ids: dict[str, str] = Field(default_factory=dict)
+    sales_admin_names: tuple[str, ...] = (
+        "曾蕾",
+        "周佳",
+        "王淑敏",
+        "陈思源",
+        "罗迪",
+        "常福生",
+        "曾甲晅",
+    )
     session_secret: str = ""
     secure_cookie: bool = False
     live_submit_enabled: bool = False
@@ -58,8 +69,15 @@ class Settings(BaseSettings):
     ding_tk_drive_parent_id: str = ""
     ding_drive_operator_userid: str = ""
 
+    @property
+    def sales_admin_ids(self) -> set[str]:
+        return {self.sales_user_ids[name] for name in self.sales_admin_names if name in self.sales_user_ids}
+
     @model_validator(mode="after")
     def production_settings(self):
+        if any(not name.strip() or not uid.strip() or name != name.strip() or uid != uid.strip()
+               for name, uid in self.sales_user_ids.items()) or len(set(self.sales_user_ids.values())) != len(self.sales_user_ids):
+            raise ValueError("销售系统账号映射需要唯一且非空的人员姓名和 ID")
         if not self.database_url:
             filename = "live-history.db" if self.adapter_mode == "live" else "file-reconciliation.db"
             self.database_url = f"sqlite:///{self.runtime_dir / filename}"

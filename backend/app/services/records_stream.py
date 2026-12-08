@@ -16,8 +16,11 @@ from threading import Lock
 from time import monotonic
 
 
-def records_payload(factory, department, *, runtime_dir=None, view='summary'):
-    # 合并同一进程内的重复读取；首页只编码人员摘要，不再每秒重投影历史详情。
+def records_payload(factory, department, *, runtime_dir=None, view='summary', actor=None, sales_user_ids=None):
+    if actor is not None and actor.role != 'admin':
+        with factory() as session:
+            return encode_records(department_records(session, department, runtime_dir=runtime_dir,
+                view=view, actor=actor, sales_user_ids=sales_user_ids))
     if not hasattr(factory, '_records_cache'):
         factory._records_cache = {}
         factory._records_lock = Lock()
@@ -27,7 +30,9 @@ def records_payload(factory, department, *, runtime_dir=None, view='summary'):
         if entry and monotonic() - entry[0] < CACHE_SECONDS:
             return entry[1]
         with factory() as session:
-            result = encode_records(department_records(session, department, runtime_dir=runtime_dir, view=view))
+            result = encode_records(department_records(session, department, runtime_dir=runtime_dir, view=view, actor=actor))
+        if len(factory._records_cache) >= 128 and key not in factory._records_cache:
+            factory._records_cache.pop(next(iter(factory._records_cache)))
         factory._records_cache[key] = (monotonic(), result)
         return result
 
@@ -55,7 +60,12 @@ async def record_events(request, read_payload, initial):
         if await request.is_disconnected():
             return
         # 同步数据库查询移入线程，不占用 API 事件循环；断连取消由流响应处理。
-        current = await asyncio.to_thread(read_payload)
+        try:
+            current = await asyncio.to_thread(read_payload)
+        except HTTPException as exc:
+            if exc.status_code == 401:
+                return
+            raise
         if current != previous:
             previous = current
             yield f'data: {current}\n\n'

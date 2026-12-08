@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Download, Search, Sunny, Moon } from '@element-plus/icons-vue'
 import { ElDatePicker } from 'element-plus'
-import { timeLabel } from './api'
+import { api, timeLabel, type Principal } from './api'
 import { connectRecords } from './records-live'
 import { SellerPages } from './records-pages'
 import { recordTone, recordDisplayStates, recordDepartments, initialRecordDepartment, sortedSellerSummaries,
@@ -15,7 +15,9 @@ import repricingLogo from './assets/repricing-logo.png'
 import './records.css'
 import './records-ios.css'
 
-defineProps<{ mode: string }>()
+const props = defineProps<{ mode: string; principal?: Principal | null; readOnly?: boolean }>()
+const emit = defineEmits<{ logout: [] }>()
+const roleLabel = computed(() => ({ admin: '管理员', manager: '主管', sales: '销售员' }[props.principal?.role || 'sales']))
 const themeKey = 'loss-repricing:records-theme'
 let savedTheme: string | null = null
 try { savedTheme = window.localStorage.getItem(themeKey) } catch { /* 存储不可用时使用默认深色。 */ }
@@ -36,13 +38,7 @@ const departments = recordDepartments
 const snapshots = new Map<string, RecordSummary>()
 const liveFrames = new Map<string, string>()
 const visibleDepartment = ref('')
-const directoryKey = 'loss-repricing:records-directory'
 const directories = new Map<string, SellerSummary[]>()
-try {
-  for (const [id, sellers] of Object.entries(JSON.parse(localStorage.getItem(directoryKey) ?? '{}'))) {
-    directories.set(id, sellers as SellerSummary[])
-  }
-} catch { /* 目录缓存不可用时重新读取。 */ }
 const directoryRevision = ref(0)
 const data = shallowRef<RecordSummary | null>(null)
 const error = ref('')
@@ -146,6 +142,8 @@ function startLive() {
     if (current !== request) return
     refreshing.value = false
     error.value = '实时连接中断，正在重新连接；当前记录可能不是最新状态'
+    // EventSource 不提供断开原因，由统一的 401 处理清除已失效的登录态。
+    if (props.principal) void api.get('/auth/me').catch(() => undefined)
   })
 }
 
@@ -193,7 +191,6 @@ function changeLogDate(boundary: keyof BusinessDateRange, value: string) {
 function saveDirectory(response: RecordSummary) {
   directories.set(response.department, response.sellers.map(group => ({ ...group, items: [], latestPriced: null })))
   directoryRevision.value++
-  try { localStorage.setItem(directoryKey, JSON.stringify(Object.fromEntries(directories))) } catch { /* 仅影响下次首屏。 */ }
 }
 function sellerDetails(id: string, range: BusinessDateRange, dept = department.value) {
   return sellerPages(id, range, dept).exportItems()
@@ -223,7 +220,7 @@ watch(() => focusReads.value || downloads.value.size || (dialogOpen.value && (de
     const read = async () => {
       if (signal.aborted || visibleDepartment.value !== current) return
       try {
-        const response = await fetch(`/api/records/summary?${new URLSearchParams({ department: entry.id })}`, { signal, priority: 'low' })
+        const response = await fetch(`/api/records/summary?${new URLSearchParams({ department: entry.id })}`, { signal, priority: 'low', credentials: 'same-origin' })
         if (response.ok) {
           const summary: RecordSummary = await response.json()
           if (!signal.aborted && visibleDepartment.value === current && summary.department === entry.id) {
@@ -358,6 +355,11 @@ onUnmounted(() => {
         </div>
         <div class="records-header-end">
           <nav class="records-departments" aria-label="切换部门"><button v-for="entry in departments" :key="entry.id" type="button" :aria-pressed="department === entry.id" :class="{ active: department === entry.id }" aria-controls="records-list" @click="changeDepartment(entry.id)">{{ entry.name }}</button></nav>
+          <div v-if="principal" class="records-account">
+            <span class="records-account-name">{{ principal.display_name || principal.username }} · {{ roleLabel }}</span>
+            <a v-if="principal.role === 'admin' && !readOnly" href="#overview" class="records-account-action">工作台</a>
+            <button type="button" class="records-account-action" @click="emit('logout')">退出</button>
+          </div>
           <button type="button" class="records-theme-toggle" :aria-label="theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'" :title="theme === 'dark' ? '浅色模式' : '深色模式'" @click="toggleTheme"><Transition name="records-theme-icon" mode="out-in"><Sunny v-if="theme === 'dark'" key="sun" aria-hidden="true" /><Moon v-else key="moon" aria-hidden="true" /></Transition></button>
         </div>
       </header>

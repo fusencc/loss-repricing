@@ -5,8 +5,10 @@ JSON实测400，旧客户端application/x-www-form-urlencoded实测200并返回T
 expires_in是从发证起的秒数。刷新接口尚无合同，使用同一登录接口重新取证；
 refresh_token不持久化、不输出、不猜测刷新URL。scope=app不代表调价权限。
 """
+from dataclasses import dataclass
 from threading import Lock
 from time import monotonic, sleep
+from urllib.parse import urlsplit
 
 import httpx
 from app.adapters.base import SourceUnavailable
@@ -14,9 +16,138 @@ from app.adapters.transport_privacy import private_request
 from app.config import Settings
 
 LOGIN_PATH = '/Api/api-auth/oauth/user/token'
+CURRENT_USER_PATH = '/Api/api-user/users/current'
 ORIGIN = 'http://121.46.237.218:8071'
 TIMEOUT = httpx.Timeout(30, connect=5)
 COLLECTION_STOP_STATUSES = frozenset({401, 403, 429})
+
+
+class SalesCredentialsInvalid(Exception):
+    """销售系统拒绝了当前用户名密码，或该账号在销售系统中已停用。"""
+
+
+class SalesAuthUnavailable(Exception):
+    """销售系统认证服务不可达、超时或返回异常响应。"""
+
+
+@dataclass(frozen=True)
+class SalesUserProfile:
+    sales_user_id: str
+    display_name: str
+    sales_username: str
+    phone: str | None = None
+    department: str | None = None
+
+
+def _non_empty_text(value) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def require_sales_login_origin(origin):
+    origin = origin.strip().rstrip('/')
+    try:
+        url = urlsplit(origin)
+        port = url.port
+    except ValueError:
+        raise SalesAuthUnavailable('销售登录需要有效的 HTTPS 服务地址') from None
+    if (url.scheme != 'https' or not url.hostname or port == 0
+            or url.username is not None or url.password is not None or url.path or url.query or url.fragment):
+        raise SalesAuthUnavailable('销售登录需要有效的 HTTPS 服务地址')
+    return origin
+
+
+def authenticate_sales_user(
+    origin: str,
+    username: str,
+    password: str,
+    *,
+    client: httpx.Client | None = None,
+    timeout=TIMEOUT,
+) -> SalesUserProfile:
+    """使用销售员本人在销售系统的账号密码登录并读取当前人员信息。
+
+    不复用后台采集账号、不触碰采集熔断状态，也不持久化或输出任何令牌与密码。
+    """
+    base = require_sales_login_origin(origin)
+    if not username or not password:
+        raise SalesCredentialsInvalid('账号或密码不正确')
+
+    owns_client = client is None
+    http = httpx.Client(trust_env=False) if owns_client else client
+    context = private_request.set(True)
+    try:
+        login_resp = http.post(
+            base + LOGIN_PATH,
+            headers={'client_id': 'webApp', 'client_secret': 'webApp'},
+            data={'username': username, 'password': password},
+            timeout=timeout,
+            follow_redirects=False,
+        )
+        if login_resp.status_code in {400, 401}:
+            raise SalesCredentialsInvalid('账号或密码不正确')
+        if login_resp.status_code != 200:
+            raise SalesAuthUnavailable('销售系统登录验证暂不可用')
+        try:
+            token_payload = login_resp.json()
+        except ValueError:
+            raise SalesAuthUnavailable('销售系统登录响应格式异常') from None
+        if not isinstance(token_payload, dict):
+            raise SalesAuthUnavailable('销售系统登录响应格式异常')
+        if token_payload.get('resp_code') in {400, 401}:
+            raise SalesCredentialsInvalid('账号或密码不正确')
+        token = _non_empty_text(token_payload.get('access_token'))
+        if not token:
+            raise SalesAuthUnavailable('销售系统未返回有效登录令牌')
+
+        user_resp = http.get(
+            base + CURRENT_USER_PATH,
+            headers={'Authorization': 'Bearer ' + token},
+            timeout=timeout,
+            follow_redirects=False,
+        )
+        if user_resp.status_code == 401:
+            raise SalesCredentialsInvalid('账号或密码不正确')
+        if user_resp.status_code != 200:
+            raise SalesAuthUnavailable('无法读取销售系统用户信息')
+        try:
+            profile = user_resp.json()
+        except ValueError:
+            raise SalesAuthUnavailable('销售系统用户信息格式异常') from None
+        if not isinstance(profile, dict):
+            raise SalesAuthUnavailable('销售系统用户信息格式异常')
+        if not isinstance(profile.get('enabled'), bool):
+            raise SalesAuthUnavailable('销售系统未确认账号状态')
+        if not profile['enabled']:
+            raise SalesCredentialsInvalid('账号已停用')
+        raw_id = profile.get('id')
+        if isinstance(raw_id, bool) or not isinstance(raw_id, (int, str)) or not str(raw_id).strip():
+            raise SalesAuthUnavailable('销售系统用户标识缺失')
+        sales_user_id = str(raw_id).strip()
+        display_name = (
+            _non_empty_text(profile.get('erpUserName'))
+            or _non_empty_text(profile.get('nickname'))
+            or _non_empty_text(profile.get('username'))
+        )
+        if not display_name:
+            raise SalesAuthUnavailable('销售系统用户姓名缺失')
+        sales_username = _non_empty_text(profile.get('username')) or display_name
+        return SalesUserProfile(
+            sales_user_id=sales_user_id,
+            display_name=display_name,
+            sales_username=sales_username,
+            phone=_non_empty_text(profile.get('phone')),
+            department=_non_empty_text(profile.get('deptname')),
+        )
+    except (SalesCredentialsInvalid, SalesAuthUnavailable):
+        raise
+    except httpx.HTTPError:
+        raise SalesAuthUnavailable('销售系统登录验证暂不可用') from None
+    finally:
+        private_request.reset(context)
+        if owns_client:
+            http.close()
 
 
 class SalesAuth:

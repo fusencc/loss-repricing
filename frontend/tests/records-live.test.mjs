@@ -137,7 +137,7 @@ test('records page caches summaries and isolates late messages across switches a
   assert.equal(page.refreshing, false)
   assert.equal(page.data.sellers[0].name, '丙')
   assert.equal(preferences.get('loss-repricing:records-department'), fifth)
-  assert.equal(JSON.parse(preferences.get('loss-repricing:records-directory'))[first][0].name, '甲')
+  assert.equal(preferences.has('loss-repricing:records-directory'), false, 'seller data stays in the current session')
 
   page.changeDepartment(first)
   assert.deepEqual(page.data, latest, 'store only the most recent success for each department')

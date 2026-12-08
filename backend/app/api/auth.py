@@ -4,10 +4,61 @@ import hashlib
 import hmac
 import json
 import time
+from threading import Lock
+from uuid import uuid4
 from fastapi import HTTPException, Request
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from app.db import transaction
 from app.models.coordination import UserAccount
 from app.services.coordination import Principal, principal
+from app.services.store import stamp
 COOKIE='lr_session'
+
+class LoginAttempts:
+    def __init__(self):
+        self.lock = Lock()
+        self.by_address = {}
+        self.last_cleanup = time.monotonic()
+
+    def reserve(self, address):
+        with self.lock:
+            now = time.monotonic()
+            cutoff = now - 300
+            if self.last_cleanup <= cutoff:
+                self.by_address = {k: v for k, v in self.by_address.items() if v and v[-1] > cutoff}
+                self.last_cleanup = now
+            recent = [t for t in self.by_address.get(address, ()) if t > cutoff]
+            if len(recent) >= 10:
+                raise HTTPException(429, "尝试次数过多，请5分钟后再试")
+            self.by_address[address] = recent + [now]
+            return now
+
+    def release(self, address, attempt):
+        with self.lock:
+            recent = self.by_address.get(address, [])
+            if attempt in recent:
+                recent.remove(attempt)
+            if not recent:
+                self.by_address.pop(address, None)
+
+
+def limit_login(request: Request):
+    address = request.client.host if request.client else 'local'
+    attempts = request.app.state.login_attempts
+    attempt = attempts.reserve(address)
+    try:
+        yield
+    except HTTPException as exc:
+        if exc.status_code != 401:
+            attempts.release(address, attempt)
+        raise
+    except Exception:
+        attempts.release(address, attempt)
+        raise
+    else:
+        attempts.release(address, attempt)
+
 
 def make_session(username,secret,user_id=None,version=None):
     value={'u':username,'exp':int(time.time())+28800}
@@ -26,6 +77,9 @@ def read_principal(request: Request, session):
             return Principal('admin',config.admin_username,'管理员','admin',True)
         row=session.get(UserAccount,value.get('id'))
         if not row or not row.active or row.username!=value['u'] or row.session_version!=value.get('v'): raise ValueError()
+        if row.username.startswith('sales-sso:'):
+            is_admin = row.username.removeprefix('sales-sso:') in config.sales_admin_ids
+            return Principal(row.id, row.username, row.display_name, 'admin' if is_admin else 'sales', is_admin)
         return principal(row)
     except (ValueError,KeyError,TypeError): raise HTTPException(401,'请先登录') from None
 
@@ -41,3 +95,54 @@ def require_admin(request:Request):
 
 def password_matches(provided,expected):
     return bool(expected) and hmac.compare_digest(hashlib.sha256(provided.encode()).digest(),hashlib.sha256(expected.encode()).digest())
+
+
+def sync_sales_user(factory, profile, *, admin_ids):
+    """按销售系统人员 ID 自动同步本地账号，不存储销售系统密码；白名单人员为管理员，其余为销售员。"""
+    canonical = f"sales-sso:{profile.sales_user_id}"
+    is_admin = profile.sales_user_id in admin_ids
+    target_role = "admin" if is_admin else "sales"
+    target_can_correct = is_admin
+    try:
+        with transaction(factory) as session:
+            user = session.scalar(select(UserAccount).where(UserAccount.username == canonical))
+            if user is not None:
+                if not user.active:
+                    raise HTTPException(401, "账号已停用")
+                changed = False
+                if user.display_name != profile.display_name:
+                    user.display_name = profile.display_name
+                    changed = True
+                if user.role != target_role:
+                    user.role = target_role
+                    changed = True
+                if user.can_correct != target_can_correct:
+                    user.can_correct = target_can_correct
+                    changed = True
+                if changed:
+                    user.updated_at = stamp()
+                    session.flush()
+                return user.id, user.username, user.session_version, principal(user)
+            now = stamp()
+            row_id = canonical if len(canonical) <= 36 and session.get(UserAccount, canonical) is None else str(uuid4())
+            user = UserAccount(
+                id=row_id,
+                username=canonical,
+                display_name=profile.display_name,
+                role=target_role,
+                can_correct=target_can_correct,
+                active=True,
+                password_hash="",
+                session_version=1,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(user)
+            session.flush()
+            return user.id, user.username, user.session_version, principal(user)
+    except IntegrityError:
+        with factory() as session:
+            user = session.scalar(select(UserAccount).where(UserAccount.username == canonical))
+            if not user or not user.active:
+                raise HTTPException(401, "账号已停用") from None
+            return user.id, user.username, user.session_version, principal(user)

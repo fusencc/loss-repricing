@@ -91,7 +91,7 @@ export class SellerPages {
     const query = new URLSearchParams(this.query)
     if (limit !== null) for (const [k, v] of Object.entries({ limit, offset, status, keyword: keyword.trim() })) query.set(k, String(v))
     const job = (async () => {
-      const response = await fetch(`/api/records?${query}`)
+      const response = await fetch(`/api/records?${query}`, { credentials: 'same-origin' })
       if (!response.ok) throw new Error('日志读取失败')
       const data: RecordData = await response.json()
       const page: Page = { items: prefix ? [...prefix.items, ...data.items] : data.items,
