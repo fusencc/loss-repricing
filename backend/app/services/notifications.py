@@ -299,9 +299,12 @@ def write_batch_notices(session, batch_id, *, existing_only=False, include_warni
 
 
 def _escalate(factory):
+    from app.models.coordination import Ownership
     _,resolve=_coord()
     now=utcnow()
     with factory.begin() as session:
+        if session.scalar(select(Ownership.id).where(Ownership.supervisor_id.is_not(None)).limit(1)) is None:
+            return
         originals=session.scalars(select(Notice).where(Notice.parent_id.is_(None),Notice.ack_at.is_(None),
                                                        Notice.escalated_at.is_(None))).all()
         for notice in originals:
@@ -309,16 +312,23 @@ def _escalate(factory):
                 continue
             if now-datetime.fromisoformat(notice.created_at)<timedelta(hours=24):
                 continue
+            if not notice.item_ids:
+                continue
             groups=defaultdict(list)
-            for item in _items(session,notice):
-                if not item or item.status not in {'待处理','待核验'}:
-                    continue
-                ownership=resolve(session,item.key)
-                # Never guess supervisor or reuse an ownership snapshot after transfer.
-                if (ownership and ownership.owner_id==notice.recipient_id and ownership.supervisor_id
-                        and _active(session, ownership.owner_id)
-                        and _active(session, ownership.supervisor_id, role='manager')):
-                    groups[ownership.supervisor_id].append(item)
+            for start in range(0, len(notice.item_ids), 500):
+                chunk = notice.item_ids[start:start + 500]
+                rows = session.execute(
+                    select(Item.id, Item.key, Item.status).where(
+                        Item.id.in_(chunk), Item.status.in_(['待处理', '待核验'])
+                    )
+                )
+                for item in rows:
+                    ownership=resolve(session,item.key)
+                    # Never guess supervisor or reuse an ownership snapshot after transfer.
+                    if (ownership and ownership.owner_id==notice.recipient_id and ownership.supervisor_id
+                            and _active(session, ownership.owner_id)
+                            and _active(session, ownership.supervisor_id, role='manager')):
+                        groups[ownership.supervisor_id].append(item)
             if not groups:
                 continue
             for supervisor,items in groups.items():

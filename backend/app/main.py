@@ -8,12 +8,23 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from app.config import get_settings, PROJECT_ROOT
 from app.db import Base, create_database
 from app.adapters.file import FileAdapter
 from app.api.routes import router
 from app.services.execution import PricingService
 from app.observability import configure_logging, bind_context, bind_sink, event, valid_id
+
+
+class _SafeGZipMiddleware(GZipMiddleware):
+    """压缩常规 JSON 与静态资源，跳过 SSE 流式端点以免缓冲实时事件。"""
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and scope.get("path", "").endswith("/stream"):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
 
 
 def build_adapter(config):
@@ -58,6 +69,7 @@ def _create_app(config, sink):
                 event('app.stopped')
 
     app = FastAPI(title="亏损补亏工作台", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(_SafeGZipMiddleware, minimum_size=1024, compresslevel=5)
     app.state.config, app.state.engine, app.state.factory = config, engine, factory
     app.state.adapter, app.state.service = adapter, PricingService(factory, adapter, config)
     app.state.login_attempts = {}

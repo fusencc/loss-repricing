@@ -1,2 +1,4 @@
 -r requirements.txt
 playwright==1.64.0
+pytest-xdist>=3.6.1
+pytest-testmon>=2.1.1
