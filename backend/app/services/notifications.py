@@ -1,6 +1,7 @@
 """Persistent notices. Unknown sends never become retryable; only explicit failure can retry."""
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
 import time
 from sqlalchemy import and_, or_, select, update
@@ -137,7 +138,7 @@ def _markdown_text(value):
     return ''.join('\\'+char if char in '\\[]()*_`<>#' else char for char in value)
 
 
-def _card_text(summary, items, *, fallback_time=None):
+def _card_text(summary, items, *, fallback_time=None, records_url=''):
     if summary.get('kind') == 'warning':
         details=[]
         for index,item in enumerate(items,1):
@@ -159,11 +160,20 @@ def _card_text(summary, items, *, fallback_time=None):
         key=item.key
         details.append(f"{index}. SKU：{_markdown_text(key.get('sku'))} · 站点：{_markdown_text(key.get('site'))} · 店铺：{_markdown_text(key.get('shop_id'))}\n\n"
                        f"   原因：{_markdown_text(item.reason)}")
+    link = ''
+    if records_url:
+        try:
+            target = urlsplit(records_url)
+            if (target.scheme == 'https' and target.hostname and target.username is None
+                    and target.password is None and not target.query and not target.fragment):
+                link = f'\n\n[查询提价数据下载]({target.geturl()})'
+        except ValueError:
+            pass
     return (f"**{summary['title']}**\n\n"
             f"**{processed_at:%Y-%m-%d %H:%M:%S}** · 共处理**{len(items)}**条\n\n"
             f"{breakdown}\n\n待处理的明细：\n\n"
             + ('\n\n'.join(details) if details else '无')
-            + '\n\n查询提价数据下载[http://8.133.252.166:50003](http://8.133.252.166:50003)')
+            + link)
 
 
 def enqueue_batch_notices(factory, batch_id, *, existing_only=False):
@@ -500,7 +510,7 @@ def _dispatch_notices(factory,config,owner, *, notice_ids=None):
                         continue
                     notice.recipient_userid=userid
                     summary=notice.summary
-                    text = operation_card(summary) if operation else _card_text(summary, current)
+                    text = operation_card(summary) if operation else _card_text(summary, current, records_url=config.public_base_url)
                     notice.delivery_evidence=list(notice.delivery_evidence or []) + [{
                         'operation':'send_intent','summary':dict(summary),'item_ids':list(notice.item_ids),
                         'title':summary['title'],'markdown':text,'at':stamp(utcnow())}]

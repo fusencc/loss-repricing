@@ -488,6 +488,7 @@ def test_robot_result_template_uses_authorized_details_and_download_link(notices
         item.reason='缺少费用数据'
         item.updated_at='2026-11-19T02:30:00+00:00'
     enqueue_batch_notices(factory,'b')
+    cfg.public_base_url = 'https://records.example.test'
     cfg.notification_mode='live';cfg.ding_enabled=True
     outbound=[]
     def send(self,userid,title,markdown,url):
@@ -509,7 +510,7 @@ def test_robot_result_template_uses_authorized_details_and_download_link(notices
     assert '待处理 1 · 已提价 0 · 不调价 0' in text
     assert '待处理的明细：' in text
     assert 'sku' in text and 'MY' in text and 'shop' in text and '缺少费用数据' in text
-    assert '查询提价数据下载[http://8.133.252.166:50003](http://8.133.252.166:50003)' in text
+    assert '[查询提价数据下载](https://records.example.test)' in text
     assert '演示批次' not in text
 
 
@@ -734,3 +735,12 @@ def test_robot_skips_non_live_batches(notices_context, monkeypatch, mode):
     dispatch_notices(factory, config)
     with factory() as session:
         assert session.scalar(select(Notice)).delivery_state == 'pending'
+
+
+@pytest.mark.parametrize('records_url', ['http://records.example.test', 'https://records.example.test/?token=sample'])
+def test_notice_omits_insecure_or_credential_bearing_url(records_url):
+    from types import SimpleNamespace
+    from app.services.notifications import _card_text
+    done = SimpleNamespace(key={}, status='已提价', updated_at='2026-11-19T02:30:00+00:00', reason='')
+    text = _card_text({'title': '亏损提价处理结果'}, [done], records_url=records_url)
+    assert 'records.example.test' not in text
