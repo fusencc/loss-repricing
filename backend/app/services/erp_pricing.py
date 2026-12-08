@@ -34,9 +34,10 @@ def apply_recent_price_protection(decisions, official_history):
             decision.status='不调价'
             decision.ready=False
             decision.reason_code='recent_price_change'
-            decision.reason=f"近三天存在{record['count']}条调价日志"
+            operator = official_history['operator']
+            decision.reason=f"近三天{operator}有{record['count']}条调价日志"
             decision.trace['recent_price_protection']={
-                'source_id':official_history['source_id'],'count':record['count']}
+                'source_id':official_history['source_id'],'operator':operator,'count':record['count']}
 
 
 def _prepare_preview(capture, evidence, exports, current_fx=None, order_preparation=None, online_preparation=None, official_history=None):

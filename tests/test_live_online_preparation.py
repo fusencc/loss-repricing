@@ -35,7 +35,7 @@ def sources():
     return capture,[target],{'sales':sales,'platform':platform,
         'current_fx':{'source_rates':{'CNY':'1','PHP':'0.1042'}},
         'local_history':local,'fixed_fees':fixed,'official_history':{
-            'schema_version':'official-recent-price-v1','basis':'official_type_2_completion_time','synthetic':True,
+            'schema_version':'official-recent-price-v2','operator':'常福生','basis':'official_type_2_completion_time','synthetic':True,
             'source_id':'OFFICIAL','artifact_file':'synthetic.json','completed_at':flags['completed_at'],
             'window_start':'2026-11-08T02:00:30+00:00','window_end':'2026-11-11T02:00:30+00:00',
             'records':{'I1':{'status':'ok','count':0},'I2':{'status':'ok','count':0}}}}

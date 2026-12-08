@@ -15,7 +15,7 @@ from app.adapters.current_pricing_fees import select_current_rate, SCHEMA as FEE
 from app.domain.engine import BEIJING, SITE_CURRENCIES
 from app.domain.money import MoneyRatio
 from app.domain.types import VariantKey
-from app.adapters.official_price_logs import recent_price_log_for
+from app.adapters.official_price_logs import REPRICING_OPERATOR, recent_price_log_for
 from app.adapters.sales_price_reference import price_reference_for
 
 SCHEMAS={'sales':'sales-source-observations-v1','platform':'sales-platform-controls-v1',
@@ -37,7 +37,8 @@ def prepare_online_states(capture,targets,*,sales,platform,local_history,fixed_f
     capture=dict(capture,synthetic=capture.get('synthetic',False),sample_only=capture.get('sample_only',False))
     if type(capture['synthetic']) is not bool or type(capture['sample_only']) is not bool:
         raise ValueError('采集环境标记无效')
-    if (official_history.get('schema_version')!='official-recent-price-v1'
+    if (official_history.get('schema_version')!='official-recent-price-v2'
+            or official_history.get('operator') != REPRICING_OPERATOR
             or official_history.get('basis')!='official_type_2_completion_time'
             or official_history.get('synthetic') is not capture['synthetic']):
         raise ValueError('开放调价日志来源合同或运行环境不一致')

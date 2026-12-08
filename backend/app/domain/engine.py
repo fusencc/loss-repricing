@@ -357,7 +357,7 @@ def _decide(
                 or history.window_end.astimezone(BEIJING).date()!=snapshot.business_date):
             warn("unknown_history", "开放调价日志查询窗口无效或不属于本业务日，仅告警")
         elif history.count > 0:
-            return finish("recent_price_change", "近72小时存在调价日志，不调价", status="不调价")
+            return finish("recent_price_change", "提价账号近72小时已有调价记录，不调价", status="不调价")
     elif online.last_increase_at is not None and online.last_increase_at <= now:
         elapsed = now.astimezone(timezone.utc) - online.last_increase_at.astimezone(timezone.utc)
         if elapsed < timedelta(hours=72):

@@ -24,6 +24,7 @@ from app.services.erp_capture_store import write_json, write_verified
 
 VERSION = 'official-price-log-20261117-v1'
 COUNT_PATH = '/Api/tiktok-schedule-server/aibp/getOperationLogCountBySellerSkuIdsAndTypeAndCompleteTime'
+REPRICING_OPERATOR = '常福生'
 LATEST_PATH = '/Api/tiktok-schedule-server/aibp/getLatestSuccessPrice'
 
 
@@ -159,7 +160,7 @@ observed_at是本次完成回读的时间，不是平台源更新时间或执行
 
 
 def capture_recent_price_changes(settings, keys, *, now=None, client=None, auth=None):
-    """11/17用户指定：滚动72小时内type=2日志大于0即保护，不限操作者或涨跌。
+    """滚动72小时内只统计常福生的type=2调价日志。
 
     完成时间按北京时间秒精度传入；不臆造成功状态过滤或最近生效时间。
     批量按子商品ID查询，缺行/重复/异常不等于0；独立SKU结果分别保留。
@@ -172,9 +173,9 @@ def capture_recent_price_changes(settings, keys, *, now=None, client=None, auth=
     ids = sorted({identity_text(key.item_id) for key in keys})
     source_id = 'official-recent-price-' + uuid4().hex
     path = Path(settings.runtime_dir) / 'official-price-history' / (source_id + '.json')
-    result = {'schema_version':'official-recent-price-v1','source_id':source_id,
+    result = {'schema_version':'official-recent-price-v2','source_id':source_id,
         'window_start':start.isoformat(),'window_end':end.isoformat(),'queried_at':_now(),
-        'basis':'official_type_2_completion_time','synthetic':False,'success_status_filter_confirmed':False,
+        'basis':'official_type_2_completion_time','operator':REPRICING_OPERATOR,'synthetic':False,'success_status_filter_confirmed':False,
         'records':{item:{'status':'unavailable','count':None} for item in ids},
         'queries':[],'artifact_file':str(path.resolve())}
     owned = client is None
@@ -184,7 +185,7 @@ def capture_recent_price_changes(settings, keys, *, now=None, client=None, auth=
     try:
         for offset in range(0,len(ids),100):
             batch = ids[offset:offset+100]
-            body = {'sellerSkuIds':batch,'type':2,'completeTimeStart':start.strftime('%Y-%m-%d %H:%M:%S'),
+            body = {'sellerSkuIds':batch,'type':2,'operators':[REPRICING_OPERATOR],'completeTimeStart':start.strftime('%Y-%m-%d %H:%M:%S'),
                 'completeTimeEnd':end.strftime('%Y-%m-%d %H:%M:%S')}
             query = {'method':'POST','path':COUNT_PATH,'request':body,'status':'unavailable'}
             stop = False

@@ -284,8 +284,9 @@ def public_record(item, batch, execution, department, seller):
     reconciliation = (batch.snapshot or {}).get('erp_reconciliation') or {}
     status, reason = upload_outcome(item, execution)
     if status == '不调价' and decision.get('reason_code') == 'recent_price_change':
-        count = (trace.get('recent_price_protection') or {}).get('count')
-        if count:
+        protection = trace.get('recent_price_protection') or {}
+        count = protection.get('count')
+        if count and 'operator' not in protection:
             reason = f'近三天存在{count}条调价日志'
     return {
         'id': item.id, 'batch_id': item.batch_id,

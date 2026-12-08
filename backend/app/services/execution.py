@@ -540,7 +540,7 @@ class PricingService:
             else:
                 if recent.count > 0:
                     decision.ready, decision.status = False, '不调价'
-                    decision.reason_code, decision.reason = 'recent_price_change', '提交前查到近72小时调价日志，不调价'
+                    decision.reason_code, decision.reason = 'recent_price_change', '提交前查到提价账号近72小时已有调价记录，不调价'
                     self._hold(item_id, decision.reason, decision.status, decision=decision)
                     return
         if department is None:

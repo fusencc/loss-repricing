@@ -16,7 +16,7 @@ def test_recent_count_uses_exact_beijing_72_hour_window_and_unique_child_ids(tmp
     def handle(req):
         calls.append(req)
         assert req.url.path==official_price_logs.COUNT_PATH
-        assert json.loads(req.content)=={'sellerSkuIds':['I1'],'type':2,
+        assert json.loads(req.content)=={'sellerSkuIds':['I1'],'type':2,'operators':['常福生'],
             'completeTimeStart':'2026-11-14 16:52:42','completeTimeEnd':'2026-11-17 16:52:42'}
         return httpx.Response(200,json={'resp_code':0,'datas':[{'sellerSkuId':'I1','count':count}]})
     result=official_price_logs.capture_recent_price_changes(Settings(_env_file=None,runtime_dir=tmp_path),[KEY,KEY],
@@ -25,6 +25,29 @@ def test_recent_count_uses_exact_beijing_72_hour_window_and_unique_child_ids(tmp
     assert result['records']['I1']['count']==count
     assert result['records']['I1']['status']=='ok'
     assert 'secret' not in json.dumps(result)
+
+def test_candidate_protection_only_counts_own_logs(tmp_path, monkeypatch):
+    from app.services.erp_workflow import filter_candidate_history
+
+    logs = {'self': ['常福生'], 'seller': ['桂露'], 'mixed': ['常福生', '桂露'], 'none': []}
+    targets = [{'key': KEY.model_copy(update={'item_id': item}).model_dump()} for item in logs]
+    monkeypatch.setattr(official_price_logs.SalesAuth, 'get_token', lambda self: 'token')
+
+    def count_logs(request):
+        body = json.loads(request.content)
+        operators = body.get('operators')
+        return httpx.Response(200, json={'resp_code': 0, 'datas': [
+            {'sellerSkuId': item, 'count': sum(operators is None or name in operators for name in logs[item])}
+            for item in body['sellerSkuIds']
+        ]})
+
+    with httpx.Client(transport=httpx.MockTransport(count_logs)) as client:
+        _, eligible, checked = filter_candidate_history(
+            Settings(_env_file=None, runtime_dir=tmp_path), targets, client=client)
+    assert [t['key']['item_id'] for t in eligible] == ['seller', 'none']
+    assert {row['key']['item_id']: row['count'] for row in checked} == {
+        'self': 1, 'seller': 0, 'mixed': 1, 'none': 0}
+
 
 def test_recent_count_still_available_if_archive_cannot_be_written(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(official_price_logs.SalesAuth, 'get_token', lambda self: 'token')
@@ -121,7 +144,7 @@ def test_preparation_uses_official_history_and_keeps_missing_unknown(count):
         assert state['last_increase_at'] is None and state['recent_price_log']['count']==count
 
 
-@pytest.mark.parametrize('count,expected_status',[(3,'不调价'),(None,'待处理')])
+@pytest.mark.parametrize('count,expected_status',[(3,'不调价'),(0,None),(None,None)])
 def test_pre_submit_rechecks_official_log_and_only_blocks_positive(tmp_path,monkeypatch,count,expected_status):
     from test_execution_safety import SyntheticAdapter
     from app.services.execution import PricingService
@@ -138,9 +161,9 @@ def test_pre_submit_rechecks_official_log_and_only_blocks_positive(tmp_path,monk
         'source_id':'official','window_start':(NOW-timedelta(hours=72)).isoformat(),'window_end':NOW.isoformat(),
         'records':{'I0':{'count':count,'status':'ok' if count is not None else 'transport_error'}}})
     service._submit('item',decision)
-    if count is None:
+    if expected_status is None:
         assert claimed and not held and decision.ready
-        assert 'unknown_history' in decision.trace['warning_codes']
+        assert ('unknown_history' in decision.trace.get('warning_codes', [])) == (count is None)
     else:
         assert not claimed and held and held[0][2]==expected_status
 
@@ -168,7 +191,7 @@ def test_failed_first_chunk_does_not_discard_second_chunk(tmp_path,monkeypatch,s
 
 
 @pytest.mark.parametrize('field,value',[
-    ('schema_version','wrong'),('synthetic',False),('basis','local_history'),
+    ('schema_version','wrong'),('synthetic',False),('basis','local_history'),('operator','桂露'),('operator',None),
 ])
 def test_preparation_rejects_wrong_official_source_contract(field,value):
     from test_live_online_preparation import sources
