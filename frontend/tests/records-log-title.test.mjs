@@ -34,7 +34,7 @@ test('date controls and download are together and leave extra space beside the c
     const picker = source.match(new RegExp(`<el-date-picker\\b[^>]*aria-label="${label}"[\\s\\S]*?/>`))?.[0] ?? ''
     assert.match(picker, /type="date"/)
     assert.match(picker, /value-format="YYYY-MM-DD"/)
-    assert.match(picker, /popper-class="records-log-calendar"/)
+    assert.ok(picker.includes(':popper-class="`records-log-calendar ${themeClass}`"'))
     assert.match(picker, /:clearable="false"/)
     assert.ok(picker.includes(`:model-value="logRange.${boundary}"`))
     assert.ok(picker.includes(`@update:model-value="changeLogDate('${boundary}', $event)"`))
