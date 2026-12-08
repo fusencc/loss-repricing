@@ -430,9 +430,9 @@ onUnmounted(() => {
       <p class="muted">销售员请直接使用公司销售系统账号密码登录，管理员使用管理账号登录。</p>
       <span v-if="mode" class="mode-pill" :class="`mode-${mode}`">{{ modeLabel(mode) }}</span>
       <el-alert v-if="!passwordLoginAvailable" title="请用 HTTPS 地址打开工作台后登录" type="warning" :closable="false" />
-      <el-form v-else class="login-form" label-position="top" @submit.prevent="login">
-        <el-form-item label="账号"><el-input v-model="credentials.username" autocomplete="username" placeholder="请输入销售系统账号或管理员账号" /></el-form-item>
-        <el-form-item label="密码"><el-input v-model="credentials.password" type="password" autocomplete="current-password" placeholder="请输入密码" show-password /></el-form-item>
+      <el-form v-else class="login-form" autocomplete="on" label-position="top" @submit.prevent="login">
+        <el-form-item label="账号"><el-input v-model="credentials.username" id="login-username" name="username" autocomplete="username" placeholder="请输入销售系统账号或管理员账号" /></el-form-item>
+        <el-form-item label="密码"><el-input v-model="credentials.password" id="login-password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" show-password /></el-form-item>
         <el-alert v-if="loginError" :title="loginError" type="error" show-icon :closable="false" />
         <el-button class="login-button" type="primary" native-type="submit" :loading="loginBusy" :disabled="!credentials.username.trim() || !credentials.password">登录工作台</el-button>
       </el-form>
