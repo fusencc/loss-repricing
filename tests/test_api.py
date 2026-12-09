@@ -1,8 +1,10 @@
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from app.api import auth
 from app.config import Settings
 from app.main import create_app
 
@@ -28,6 +30,29 @@ def test_admin_required_and_wrong_password_rejected(client):
     assert result.status_code == 200
     assert result.json()["mode"] == "live"
     assert "session_secret" not in result.text and "test-local-password" not in result.text
+
+
+@pytest.mark.parametrize(("preference", "max_age"), [
+    ({"remember_me": True}, 14 * 24 * 60 * 60),
+    ({"remember_me": False}, 8 * 60 * 60),
+    ({}, 8 * 60 * 60),
+])
+def test_login_session_expires_after_selected_lifetime(client, monkeypatch, preference, max_age):
+    now = 2_000_000_000
+    monkeypatch.setattr(auth, "time", SimpleNamespace(time=lambda: now, monotonic=auth.time.monotonic))
+    result = client.post("/api/auth/login", json={
+        "username": "admin", "password": "test-local-password", **preference,
+    })
+
+    assert result.status_code == 200
+    cookie = result.headers["set-cookie"]
+    assert f"Max-Age={max_age};" in cookie
+    assert "HttpOnly" in cookie
+
+    now += max_age - 1
+    assert client.get("/api/auth/me").status_code == 200
+    now += 1
+    assert client.get("/api/auth/me").status_code == 401
 
 
 def test_settings_protections_and_job_contract(client):

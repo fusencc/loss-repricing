@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
-from app.api.auth import require_admin,require_user,COOKIE,make_session
+from app.api.auth import COOKIE, SESSION_MAX_AGE, make_session, require_admin, require_user
 from app.models import Batch,Item,Job,Audit
 from app.models.coordination import UserAccount,Ownership,TargetControl,Correction
 from app.services.coordination import *
@@ -284,5 +284,5 @@ def ding_login(body:DingLogin,request:Request,response:Response):
         if not user or not user.active:raise HTTPException(403,'钉钉账号未预先绑定有效本地用户')
         token=make_session(user.username,c.session_secret,user.id,user.session_version)
         result=asdict(principal(user))
-    response.set_cookie(COOKIE,token,httponly=True,secure=c.secure_cookie or request.url.scheme == 'https',samesite='strict',max_age=28800,path='/')
+    response.set_cookie(COOKIE,token,httponly=True,secure=c.secure_cookie or request.url.scheme == 'https',samesite='strict',max_age=SESSION_MAX_AGE,path='/')
     return result

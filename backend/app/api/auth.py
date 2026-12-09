@@ -14,6 +14,8 @@ from app.models.coordination import UserAccount
 from app.services.coordination import Principal, principal
 from app.services.store import stamp
 COOKIE='lr_session'
+SESSION_MAX_AGE = 8 * 60 * 60
+REMEMBERED_SESSION_MAX_AGE = 14 * 24 * 60 * 60
 
 class LoginAttempts:
     def __init__(self):
@@ -60,8 +62,8 @@ def limit_login(request: Request):
         attempts.release(address, attempt)
 
 
-def make_session(username,secret,user_id=None,version=None):
-    value={'u':username,'exp':int(time.time())+28800}
+def make_session(username, secret, user_id=None, version=None, *, max_age=SESSION_MAX_AGE):
+    value = {'u': username, 'exp': int(time.time()) + max_age}
     if user_id is not None: value.update(id=user_id,v=version)
     payload=base64.urlsafe_b64encode(json.dumps(value).encode()).decode()
     return payload+'.'+hmac.new(secret.encode(),payload.encode(),hashlib.sha256).hexdigest()

@@ -77,6 +77,11 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .ios-login-form .el-input__inner { color: #eef2f8; font-size: 15px; }
 .ios-login-form .el-input__inner::placeholder { color: #7c88a0; }
 .ios-login-form .el-input__password { color: #8f9bb2; }
+.ios-login-remember {
+  display: flex; align-items: center; gap: 8px; min-height: 32px; width: fit-content;
+  margin: 0 2px 10px; color: #cfd8e8; font-size: 13.5px; cursor: pointer;
+}
+.ios-login-remember input { width: 16px; height: 16px; margin: 0; accent-color: #8ee0c6; }
 .ios-login-error {
   margin: 0 2px 12px; padding: 9px 12px; border-radius: 12px; font-size: 12.5px; line-height: 1.5;
   color: #ffd0d0; background: rgba(239, 98, 98, .16); border: 1px solid rgba(239, 98, 98, .28);

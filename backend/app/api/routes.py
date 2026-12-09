@@ -10,7 +10,10 @@ from app.models import Batch, Item, Execution, Job, Protection, Audit, WorkerLea
 from app.db import transaction
 from app.services.store import settings_value, update_settings, enqueue, utcnow, stamp, BEIJING, current_items
 from app.services.store import ERP_RECONCILIATION_PREFIX, is_erp_reconciliation
-from app.api.auth import COOKIE, require_admin, require_user, make_session, password_matches, sync_sales_user, limit_login
+from app.api.auth import (
+    COOKIE, REMEMBERED_SESSION_MAX_AGE, SESSION_MAX_AGE, limit_login, make_session,
+    password_matches, require_admin, require_user, sync_sales_user,
+)
 from app.adapters.sales_auth import SalesAuthUnavailable, SalesCredentialsInvalid, authenticate_sales_user
 from app.services.coordination import can_access, verify_password, principal, ownership_scopes
 from app.models.coordination import Ownership, UserAccount
@@ -25,6 +28,7 @@ secured = APIRouter(dependencies=[Depends(require_user)])
 class Login(BaseModel):
     username: str = Field(max_length=100)
     password: str = Field(max_length=256)
+    remember_me: bool = False
 
 
 class Changes(BaseModel):
@@ -130,12 +134,13 @@ def login(body: Login, request: Request, response: Response):
     username = body.username.strip()
     if not username or not body.password:
         raise HTTPException(401, "账号或密码不正确")
+    max_age = REMEMBERED_SESSION_MAX_AGE if body.remember_me else SESSION_MAX_AGE
     token = None
     result = None
     if username == config.admin_username:
         if not password_matches(body.password, config.admin_password):
             raise HTTPException(401, "账号或密码不正确")
-        token = make_session(username, config.session_secret)
+        token = make_session(username, config.session_secret, max_age=max_age)
         result = {"id": "admin", "username": username, "display_name": "管理员", "role": "admin", "can_correct": True}
     else:
         with request.app.state.factory() as session:
@@ -146,7 +151,7 @@ def login(body: Login, request: Request, response: Response):
                 if user.password_hash and not user.username.startswith('sales-sso:'):
                     if not verify_password(body.password, user.password_hash):
                         raise HTTPException(401, "账号或密码不正确")
-                    token = make_session(user.username, config.session_secret, user.id, user.session_version)
+                    token = make_session(user.username, config.session_secret, user.id, user.session_version, max_age=max_age)
                     result = asdict(principal(user))
     if token is None:
         try:
@@ -161,9 +166,9 @@ def login(body: Login, request: Request, response: Response):
             admin_ids=config.sales_admin_ids,
             admin_names=config.sales_admin_names,
         )
-        token = make_session(canonical_username, config.session_secret, user_id, session_version)
+        token = make_session(canonical_username, config.session_secret, user_id, session_version, max_age=max_age)
         result = asdict(actor)
-    response.set_cookie(COOKIE, token, httponly=True, secure=config.secure_cookie, samesite="strict", max_age=28800, path="/")
+    response.set_cookie(COOKIE, token, httponly=True, secure=config.secure_cookie, samesite="strict", max_age=max_age, path="/")
     return result
 
 

@@ -72,6 +72,7 @@ async function dingLogin() {
 }
 const initialized = ref(false)
 const credentials = ref({ username: '', password: '' })
+const rememberMe = ref(true)
 const loginError = ref('')
 const loginBusy = ref(false)
 const healthMode = ref('')
@@ -165,6 +166,7 @@ async function login() {
   try {
     await api.post('/auth/login', {
       username: credentials.value.username.trim(), password: credentials.value.password,
+      remember_me: rememberMe.value,
     })
     await setPrincipal()
     credentials.value.password = ''
@@ -442,6 +444,10 @@ onUnmounted(() => {
         <el-form-item>
           <el-input v-model="credentials.password" id="login-password" name="password" type="password" autocomplete="current-password" placeholder="密码" aria-label="密码" show-password />
         </el-form-item>
+        <label class="ios-login-remember">
+          <input v-model="rememberMe" type="checkbox" :disabled="loginBusy" />
+          保持登录 14 天
+        </label>
         <p v-if="loginError" class="ios-login-error" role="alert">{{ loginError }}</p>
         <button class="ios-login-submit" type="submit" :disabled="loginBusy || !credentials.username.trim() || !credentials.password">
           <span v-if="loginBusy" class="ios-login-spinner" aria-hidden="true"></span>
