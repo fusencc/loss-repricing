@@ -231,6 +231,39 @@ def approve(correction_id:str,body:Approve,request:Request,actor=Depends(require
         s.add(job);s.flush();row.job_id=job.id;s.flush()
     return cols(row)
 
+class SalesAliasesBody(Strict):
+    aliases: dict[str, list[str]]
+
+
+@router.get('/sales-aliases', dependencies=[Depends(require_admin)])
+def get_sales_aliases(request: Request):
+    from app.models import Setting
+    from app.services.records import SALES_ALIASES_SETTING_KEY, load_sales_aliases, normalize_sales_aliases
+    with request.app.state.factory() as session:
+        row = session.get(Setting, SALES_ALIASES_SETTING_KEY)
+        saved = normalize_sales_aliases(row.value if row else {})
+        effective = load_sales_aliases(session, request.app.state.config.sales_erp_aliases)
+    return {'aliases': saved, 'effective': effective}
+
+
+@router.put('/sales-aliases', dependencies=[Depends(require_admin)])
+def put_sales_aliases(body: SalesAliasesBody, request: Request):
+    from app.models import Setting
+    from app.services.records import SALES_ALIASES_SETTING_KEY, load_sales_aliases, normalize_sales_aliases
+    normalized = normalize_sales_aliases(body.aliases)
+    with transaction(request.app.state.factory) as session:
+        row = session.get(Setting, SALES_ALIASES_SETTING_KEY)
+        if row is None:
+            session.add(Setting(key=SALES_ALIASES_SETTING_KEY, value=normalized))
+        else:
+            row.value = normalized
+        session.flush()
+        effective = load_sales_aliases(session, request.app.state.config.sales_erp_aliases)
+    from app.services.records_stream import invalidate_records_cache
+    invalidate_records_cache()
+    return {'aliases': normalized, 'effective': effective}
+
+
 class DingLogin(Strict): code:str=Field(min_length=1,max_length=2048)
 @router.get('/auth/dingtalk-config')
 def ding_config(request:Request):

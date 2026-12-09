@@ -30,6 +30,8 @@ class Settings(BaseSettings):
         "常福生",
         "曾甲晅",
     )
+    sales_erp_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    records_display_after: str = ""
     session_secret: str = ""
     secure_cookie: bool = False
     live_submit_enabled: bool = False

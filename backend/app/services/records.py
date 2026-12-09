@@ -12,12 +12,59 @@ logger = logging.getLogger(__name__)
 from decimal import Decimal, InvalidOperation
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from sqlalchemy import select
-from app.models import Batch, Item, Execution, Ownership, UserAccount
+from sqlalchemy import case, select
+from app.models import Batch, Item, Execution, Ownership, Setting, UserAccount
 from app.services.coordination import ownership_scopes
 from app.services.decimal_display import format_decimal
 
 KEY_FIELDS = ('platform', 'shop_id', 'site', 'product_id', 'item_id', 'sku', 'warehouse')
+SALES_ALIASES_SETTING_KEY = 'sales_erp_aliases'
+
+
+def normalize_sales_aliases(raw) -> dict[str, list[str]]:
+    """规范化显式销售姓名别名映射：{账号ID或销售系统姓名: [关联ERP姓名, ...]}。"""
+    if not isinstance(raw, dict):
+        return {}
+    result: dict[str, list[str]] = {}
+    for key, values in raw.items():
+        if not isinstance(key, str) or not key.strip():
+            continue
+        k = key.strip()
+        items = [values] if isinstance(values, str) else (list(values) if isinstance(values, (list, tuple, set)) else [])
+        cleaned: list[str] = []
+        seen = set()
+        for value in items:
+            if isinstance(value, str):
+                text = value.strip()
+                if text and text not in seen:
+                    seen.add(text)
+                    cleaned.append(text)
+        if cleaned:
+            result[k] = cleaned
+    return result
+
+
+def load_sales_aliases(session, config_aliases=None) -> dict[str, list[str]]:
+    merged = normalize_sales_aliases(config_aliases)
+    row = session.get(Setting, SALES_ALIASES_SETTING_KEY)
+    if row and isinstance(row.value, dict):
+        for key, values in normalize_sales_aliases(row.value).items():
+            merged[key] = values
+    return merged
+
+
+def actor_erp_names(actor, aliases=None) -> set[str]:
+    names: set[str] = set()
+    display = (getattr(actor, 'display_name', None) or '').strip()
+    if display:
+        names.add(display)
+    if aliases:
+        for key in (getattr(actor, 'id', None), getattr(actor, 'username', None), display):
+            if key and key in aliases:
+                for alias in aliases[key]:
+                    if isinstance(alias, str) and alias.strip():
+                        names.add(alias.strip())
+    return names
 
 
 def display_text(value):
@@ -95,8 +142,8 @@ def record_seller(item, batch, ownerships, names):
     return {'id': owner.owner_id, 'name': name} if name else {'id': None, 'name': '待分配'}
 
 
-def visible_record_owner(actor, item, batch, ownerships, names, active_ids, sales_user_ids):
-    # 已明确分配的商品优先；历史 ERP 记录依照已核实的外部账号 ID 匹配。
+def visible_record_owner(actor, item, batch, ownerships, names, active_ids, sales_user_ids, *, allowed_erp_names=None):
+    # 已明确分配的商品优先；历史 ERP 记录按显式姓名/别名（及可选 ID 映射）匹配，不截断后缀模糊匹配。
     assignment = next((ownerships[key] for key in ownership_scopes(item.key) if key in ownerships), None)
     if assignment:
         if assignment.owner_id != 'admin' and assignment.owner_id not in active_ids:
@@ -106,7 +153,11 @@ def visible_record_owner(actor, item, batch, ownerships, names, active_ids, sale
         return None
     owner = record_seller(item, batch, ownerships, names)
     if (owner['id'] or '').startswith('erp:'):
-        external_id = sales_user_ids.get(owner['name'])
+        erp_name = owner['id'][4:].strip()
+        allowed = allowed_erp_names if allowed_erp_names is not None else actor_erp_names(actor)
+        if erp_name and erp_name in allowed:
+            return owner
+        external_id = (sales_user_ids or {}).get(owner['name'])
         if external_id and actor.username == 'sales-sso:' + external_id:
             return owner
     return None
@@ -375,8 +426,20 @@ def combine_pricing_process(items):
 
 def department_records(session, department=None, *, mode=None, runtime_dir=None,
                        view='detail', seller=None, start=None, end=None, bindings=(),
-                       limit=None, offset=0, keyword='', status=None, actor=None, sales_user_ids=None):
+                       limit=None, offset=0, keyword='', status=None, actor=None,
+                       sales_user_ids=None, aliases=None, display_after=None):
     """保存记录先按过程合并；详情可分页，完整导出不传 limit。"""
+    if not bindings:
+        from app.services.records_index import query_indexed_records
+        indexed = query_indexed_records(
+            session, department, mode=mode, runtime_dir=runtime_dir,
+            view=view, seller=seller, start=start, end=end,
+            limit=limit, offset=offset, keyword=keyword, status=status,
+            actor=actor, sales_user_ids=sales_user_ids, aliases=aliases,
+            display_after=display_after,
+        )
+        if indexed is not None:
+            return indexed
     # A batch snapshot can contain thousands of products. Read its display fields
     # once per batch instead of decoding the whole snapshot once per item.
     fields = ('source_versions', 'erp_roster_filter_log', 'erp_reconciliation',
@@ -384,6 +447,8 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
     query = select(Batch.id, Batch.run_key, Batch.business_date, Batch.mode,
                    *(Batch.snapshot[key].label(key) for key in fields))
     batch_scope = [Batch.mode == mode] if mode is not None else []
+    if display_after:
+        batch_scope.append(Batch.created_at >= display_after)
     dates = []
     if start is not None:
         dates.append(Batch.business_date >= start)
@@ -404,10 +469,17 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
     sales_user_ids = sales_user_ids or {}
     visible_owners = {}
     restricted = actor is not None and actor.role != 'admin'
-    # 部门目录只取归属字段；排序时不携带整份算价/订单证据。
+    allowed_erp_names = (
+        actor_erp_names(actor, load_sales_aliases(session, aliases)) if restricted else None
+    )
+    # 部门目录只取归属字段；仅在非 ERP 部门/名单批次时才按需提取 online_rows，避免解码大 JSON。
+    needs_online = (
+        Item.decision['trace']['erp_department']['department'].is_(None)
+        & (~Batch.run_key.startswith('erp-roster:'))
+    )
     item_query = (select(Item.id, Batch.id.label('batch_id'), Item.key,
                         Item.decision['trace']['erp_department'].label('erp_department'),
-                        Item.decision['trace']['online_rows'].label('online_rows'))
+                        case((needs_online, Item.decision['trace']['online_rows']), else_=None).label('online_rows'))
                   .join(Batch, Item.batch_id == Batch.id)
                   .order_by(Item.updated_at.desc(), Batch.business_date.desc(), Item.id.desc()))
     item_query = item_query.where(*directory_scope)
@@ -419,7 +491,10 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
         scope = SimpleNamespace(key=row.key, decision={'trace': {
             'erp_department': row.erp_department, 'online_rows': row.online_rows or []}})
         if restricted:
-            owner = visible_record_owner(actor, scope, batch, ownerships, names, active_ids, sales_user_ids)
+            owner = visible_record_owner(
+                actor, scope, batch, ownerships, names, active_ids, sales_user_ids,
+                allowed_erp_names=allowed_erp_names,
+            )
             if owner is None:
                 continue
             visible_owners[row.id] = owner
@@ -459,15 +534,23 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
     # 摘要/目录仍读历史状态，保留历史人员、最新成功记录和原有统计口径。
     if view == 'detail':
         light_query = light_query.where(Item.batch_id.in_(select(Batch.id).where(*batch_scope, *dates)))
+    elif batch_scope:
+        light_query = light_query.where(Item.batch_id.in_(select(Batch.id).where(*batch_scope)))
     lightweight = {}
     selected_ids = {row[0] for row in selected_rows}
-    if view == 'seller' or restricted:
+    selected_batch_ids = {row[1].id for row in selected_rows}
+    if not selected_ids:
+        light_rows = ()
+    elif view == 'seller' or restricted:
         # 同部门同日的尝试仍需先合并；其他部门不必解码执行证据。
         ids = list(selected_ids)
         light_rows = (row for i in range(0, len(ids), 500)
                       for row in session.execute(light_query.where(Item.id.in_(ids[i:i + 500]))))
     else:
-        light_rows = (row for row in session.execute(light_query) if row.id in selected_ids)
+        light_rows = (
+            row for row in session.execute(light_query.where(Item.batch_id.in_(selected_batch_ids)))
+            if row.id in selected_ids
+        )
     for row in light_rows:
         batch = batches[row.batch_id]
         decision = {k: row._mapping[k] for k in ('current_actual', 'target_actual', 'upload_price', 'reason_code')}
@@ -599,9 +682,11 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
         source = (saved.snapshot or {}).get('erp_roster_filter_log') or {}
         if (source and source.get('capture_complete') is False
                 and 'department:' + source['department'] == selected):
-            external_id = sales_user_ids.get(source.get('salesperson'))
-            if restricted and (not external_id or actor.username != 'sales-sso:' + external_id):
-                continue
+            if restricted:
+                sp = (source.get('salesperson') or '').strip()
+                external_id = sales_user_ids.get(sp)
+                if sp not in (allowed_erp_names or set()) and (not external_id or actor.username != 'sales-sso:' + external_id):
+                    continue
             scope_issues.append({'salesperson': source['salesperson'], 'department': source['department'],
                 'business_date': saved.business_date, 'capture_id': source['capture_id'],
                 'reason': '采集未完成，三天调价保护数量无法确认'})

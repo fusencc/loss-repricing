@@ -38,7 +38,7 @@ watchPostEffect(onCleanup => {
   const observer = new IntersectionObserver(entries => {
     if (active && status === statusFilter.value && query === keyword.value && props.hasMore && !props.loadingMore
       && root.clientHeight && document.visibilityState === 'visible' && entries.some(entry => entry.isIntersecting)) emit('more')
-  }, { root, rootMargin: '0px 0px 120px' })
+  }, { root, rootMargin: '0px 0px 420px' })
   observer.observe(end)
   onCleanup(() => { active = false; observer.disconnect() })
 })

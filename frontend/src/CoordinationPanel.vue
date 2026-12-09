@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage, type UserAccount, type Ownership } from './api'
 const users = ref<UserAccount[]>([]),
   ownerships = ref<(Ownership & { version: number })[]>([]),
+  salesAliases = ref<Record<string, string[]>>({}),
+  aliasForm = ref({ account: '', names: '' }),
   error = ref(''),
   busy = ref(false)
 const user = ref({
@@ -26,17 +28,43 @@ const scope = ref({
 async function load() {
   busy.value = true
   try {
-    const [u, o] = await Promise.all([
+    const [u, o, a] = await Promise.all([
       api.get<UserAccount[]>('/users'),
       api.get<(Ownership & { version: number })[]>('/ownerships'),
+      api.get<{ aliases: Record<string, string[]> }>('/sales-aliases'),
     ])
     users.value = u.data
     ownerships.value = o.data
+    salesAliases.value = a.data.aliases ?? {}
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
     busy.value = false
   }
+}
+const aliasRows = computed(() =>
+  Object.entries(salesAliases.value).map(([account, names]) => ({
+    account,
+    namesText: names.join('、'),
+  })),
+)
+async function saveAlias() {
+  const key = aliasForm.value.account.trim()
+  const names = aliasForm.value.names
+    .split(/[,，、;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (!key || !names.length) return
+  const next = { ...salesAliases.value, [key]: [...new Set(names)] }
+  await perform(() => api.put('/sales-aliases', { aliases: next }))
+  if (!error.value) {
+    aliasForm.value = { account: '', names: '' }
+  }
+}
+async function removeAlias(account: string) {
+  const next = { ...salesAliases.value }
+  delete next[account]
+  await perform(() => api.put('/sales-aliases', { aliases: next }))
 }
 async function perform(fn: () => Promise<unknown>) {
   busy.value = true
@@ -346,6 +374,41 @@ onMounted(load)
         </el-table-column>
       </el-table>
     </section>
+    <section class="panel table-panel">
+      <div class="table-toolbar">
+        <div>
+          <h2>销售姓名别名映射</h2>
+          <p class="muted">
+            用于处理同一销售存在多个账号或后缀名（如「杨颖324」关联「杨颖」）。多个姓名用逗号或顿号分隔，保存后立即生效。
+          </p>
+        </div>
+      </div>
+      <el-form inline class="coord-form" @submit.prevent="saveAlias">
+        <el-form-item label="登录姓名或账号ID">
+          <el-input v-model="aliasForm.account" placeholder="如 杨颖324 或 sales-sso:305" />
+        </el-form-item>
+        <el-form-item label="可见提价记录姓名">
+          <el-input v-model="aliasForm.names" placeholder="如 杨颖、杨颖324" />
+        </el-form-item>
+        <el-button
+          type="primary"
+          native-type="submit"
+          :disabled="!aliasForm.account.trim() || !aliasForm.names.trim()"
+        >
+          保存映射
+        </el-button>
+      </el-form>
+      <el-table :data="aliasRows" empty-text="暂未配置姓名别名映射">
+        <el-table-column prop="account" label="登录姓名 / 账号ID" />
+        <el-table-column prop="namesText" label="关联可见姓名" />
+        <el-table-column label="操作" width="100">
+          <template #default="{ row }">
+            <el-button type="danger" link @click="removeAlias(row.account)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </section>
+
     <el-dialog
       v-model="passwordDialog"
       title="修改账号密码"

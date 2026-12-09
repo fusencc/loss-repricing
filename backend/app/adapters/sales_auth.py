@@ -46,15 +46,15 @@ def _non_empty_text(value) -> str | None:
 
 
 def require_sales_login_origin(origin):
-    origin = origin.strip().rstrip('/')
+    origin = (origin or '').strip().rstrip('/')
     try:
         url = urlsplit(origin)
         port = url.port
     except ValueError:
-        raise SalesAuthUnavailable('销售登录需要有效的 HTTPS 服务地址') from None
-    if (url.scheme != 'https' or not url.hostname or port == 0
+        raise SalesAuthUnavailable('销售登录服务地址无效') from None
+    if (url.scheme not in {'http', 'https'} or not url.hostname or port == 0
             or url.username is not None or url.password is not None or url.path or url.query or url.fragment):
-        raise SalesAuthUnavailable('销售登录需要有效的 HTTPS 服务地址')
+        raise SalesAuthUnavailable('销售登录服务地址无效')
     return origin
 
 

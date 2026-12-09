@@ -557,8 +557,7 @@ class PricingService:
             execution_id = self._claim(item_id, decision, department=department, execution_id=execution_id)
         if not execution_id:
             return
-        # 执行意图已在上个事务持久化。最后一段与人工接管串行化：
-        # 请求已开始后接管不会撤销外部调用；崩溃时上个意图仍在，继续核验不重传。
+        # 最终授权与人工接管按事务先后生效。提交派发标记后，该执行进入在途状态。
         with transaction(self.factory) as session:
             if self.config.coordination_required:
                 allowed, reason = self._locked_submission_access(session, decision, department)
@@ -571,6 +570,11 @@ class PricingService:
             # 等待授权或设置锁也可能跨日。以外部调用前的业务日为准。
             now = utcnow()
             crossed_day = business_date is not None and now.astimezone(BEIJING).date() != business_date
+            dispatch = session.execute(update(Execution).where(
+                Execution.id == execution_id, Execution.state == 'submitting',
+            ).values(response={'status': 'dispatching'}, updated_at=stamp(now)))
+            if dispatch.rowcount != 1:
+                return
             if crossed_day or not allowed:
                 if crossed_day:
                     reason = "已跨北京时间业务日，等待重新取数计算"
@@ -582,30 +586,50 @@ class PricingService:
                     guard.execution_id = None
                 item.status, item.phase, item.reason, item.updated_at = "待处理", "blocked", reason, stamp()
                 return False if crossed_day else None
-            try:
-                event('execution.submit_started', execution_id=execution_id, item_id=item_id,
-                      source=self.adapter.mode, synthetic=getattr(self.adapter, 'synthetic', False))
-                transport = self._department_transport() if department is not None else self.adapter
-                result = transport.submit(execution_id, decision)
-            except Exception as exc:
-                event('execution.unknown', exception=exc, execution_id=execution_id, item_id=item_id,
-                      source=self.adapter.mode, synthetic=getattr(self.adapter, 'synthetic', False))
-                result = SubmitResult("unknown", message=f"提交结果未知（{type(exc).__name__}），仅查结果、不重传")
-            execution = session.get(Execution, execution_id)
+
+        try:
+            event('execution.submit_started', execution_id=execution_id, item_id=item_id,
+                  source=self.adapter.mode, synthetic=getattr(self.adapter, 'synthetic', False))
+            transport = self._department_transport() if department is not None else self.adapter
+            result = transport.submit(execution_id, decision)
+        except Exception as exc:
+            event('execution.unknown', exception=exc, execution_id=execution_id, item_id=item_id,
+                  source=self.adapter.mode, synthetic=getattr(self.adapter, 'synthetic', False))
+            result = SubmitResult("unknown", message=f"提交结果未知（{type(exc).__name__}），仅查结果、不重传")
+
+        with transaction(self.factory) as session:
+            identity = decision.key.target_identity()
+            if result.status == 'rejected':
+                # 拒绝时需要释放商品锁，沿用核验器的 guard → execution 加锁顺序。
+                session.scalar(select(VariantGuard.variant_id).where(
+                    VariantGuard.variant_id == identity).with_for_update())
+            receipt = {'status': result.status, 'message': result.message}
+            rejected = result.status == 'rejected'
+            state = 'failed' if rejected else result.status
+            updated_at = stamp()
+            saved = session.execute(update(Execution).where(
+                Execution.id == execution_id, Execution.state.in_(['submitting', 'unknown']),
+            ).values(state=state, updated_at=updated_at, response=receipt,
+                     task_id=func.coalesce(Execution.task_id, result.task_id)))
             item = session.get(Item, item_id)
-            execution.task_id, execution.state = result.task_id, "failed" if result.status == "rejected" else result.status
-            execution.response = {"status": result.status, "message": result.message}
-            execution.updated_at = stamp()
-            item.phase = execution.state
-            item.reason = result.message or "上传已受理"
-            if result.status == "rejected":
-                item.status = "待处理"
-                session.get(VariantGuard, execution.variant_id).execution_id = None
+            if saved.rowcount:
+                item.phase, item.reason, item.updated_at = state, result.message or '上传已受理', updated_at
+                if rejected:
+                    item.status = '待处理'
+                    session.execute(update(VariantGuard).where(
+                        VariantGuard.variant_id == identity, VariantGuard.execution_id == execution_id,
+                    ).values(execution_id=None))
+                else:
+                    item.status = '已提价' if result.status == 'accepted' else '待核验'
             else:
-                item.status = "已提价" if result.status == "accepted" else "待核验"
-            item.updated_at = stamp()
+                # 核验已推进。晚回执留作证据，不能改变商品状态、展示口径或商品锁。
+                execution = session.get(Execution, execution_id, with_for_update=True)
+                execution.response = {**execution.response, 'late_receipt': {**receipt, 'task_id': result.task_id}}
+                if not execution.task_id:
+                    execution.task_id = result.task_id
+                state = execution.state
         event('execution.result_saved', execution_id=execution_id, item_id=item_id, batch_id=item.batch_id,
-              state=execution.state, source=self.adapter.mode, synthetic=getattr(self.adapter, 'synthetic', False))
+              state=state, source=self.adapter.mode, synthetic=getattr(self.adapter, 'synthetic', False))
 
     def reconcile(self, item_id=None, target_id=None, *, tasks_only=False):
         # 跨进程互斥；并发触发立即返回，不重复查询同一批执行。

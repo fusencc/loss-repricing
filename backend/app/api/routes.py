@@ -1,4 +1,5 @@
 from collections import Counter
+from itertools import islice
 from datetime import datetime
 from typing import Literal
 from uuid import uuid4
@@ -11,8 +12,8 @@ from app.services.store import settings_value, update_settings, enqueue, utcnow,
 from app.services.store import ERP_RECONCILIATION_PREFIX, is_erp_reconciliation
 from app.api.auth import COOKIE, require_admin, require_user, make_session, password_matches, sync_sales_user, limit_login
 from app.adapters.sales_auth import SalesAuthUnavailable, SalesCredentialsInvalid, authenticate_sales_user
-from app.services.coordination import can_access, verify_password, principal
-from app.models.coordination import UserAccount
+from app.services.coordination import can_access, verify_password, principal, ownership_scopes
+from app.models.coordination import Ownership, UserAccount
 from app.api.coordination import can_view_item, item_collaboration
 from dataclasses import asdict
 
@@ -77,7 +78,8 @@ def item_view(session, item, actor=None):
     execution = session.scalar(select(Execution).where(Execution.item_id == item.id))
     value["execution"] = columns(execution) if execution else None
     value["evidence"] = execution.evidence if execution else {}
-    if is_erp_reconciliation(session.get(Batch, item.batch_id)):
+    batch_key = session.scalar(select(Batch.run_key).where(Batch.id == item.batch_id))
+    if batch_key.startswith(ERP_RECONCILIATION_PREFIX):
         value["read_only"] = True
     elif actor:
         value.update(item_collaboration(session,item,actor))
@@ -148,17 +150,20 @@ def login(body: Login, request: Request, response: Response):
                     result = asdict(principal(user))
     if token is None:
         try:
-            profile = authenticate_sales_user(config.sales_login_origin, username, body.password)
+            login_origin = config.sales_login_origin or config.vendor_api_url
+            profile = authenticate_sales_user(login_origin, username, body.password)
         except SalesCredentialsInvalid:
             raise HTTPException(401, "账号或密码不正确") from None
         except SalesAuthUnavailable:
             raise HTTPException(503, "销售系统登录验证暂不可用，请稍后重试") from None
         user_id, canonical_username, session_version, actor = sync_sales_user(
-            request.app.state.factory, profile, admin_ids=config.sales_admin_ids
+            request.app.state.factory, profile,
+            admin_ids=config.sales_admin_ids,
+            admin_names=config.sales_admin_names,
         )
         token = make_session(canonical_username, config.session_secret, user_id, session_version)
         result = asdict(actor)
-    response.set_cookie(COOKIE, token, httponly=True, secure=config.secure_cookie or request.url.scheme == "https", samesite="strict", max_age=28800, path="/")
+    response.set_cookie(COOKIE, token, httponly=True, secure=config.secure_cookie, samesite="strict", max_age=28800, path="/")
     return result
 
 
@@ -174,18 +179,41 @@ def logout(response: Response):
     return {"ok": True}
 
 
+def _visible_key_filter(session, actor):
+    if actor.role == 'admin':
+        return lambda key: True
+    # 目标级归属优先于店铺级归属，包括已转交给其他人的目标。
+    owners = {o.scope_key: o for o in session.scalars(select(Ownership))}
+    active = set(session.scalars(select(UserAccount.id).where(UserAccount.active))) | {'admin'}
+    allowed = {scope for scope, o in owners.items() if o.owner_id in active and
+               (o.owner_id == actor.id or (actor.role == 'manager' and o.supervisor_id == actor.id))}
+    if not allowed:
+        return None
+
+    def visible(key):
+        return next((s for s in ownership_scopes(key) if s in owners), None) in allowed
+
+    return visible
+
+
 @secured.get("/overview")
 def overview(request: Request, actor=Depends(require_user)):
     state = request.app.state
     with state.factory() as session:
         counts = {name: 0 for name in ["不调价", "待处理", "待核验", "已核验", "已提价"]}
-        visible=[i for i in current_items(session) if can_access(session,actor,i.key)]
         if actor.role == "admin":
             visible_batch_ids = set(session.scalars(select(Batch.id).where(
                 ~Batch.run_key.startswith(ERP_RECONCILIATION_PREFIX))))
+            counts.update(Counter(row.status for row in current_items(session)))
         else:
-            visible_batch_ids = {i.batch_id for i in session.scalars(select(Item)) if can_view_item(session, actor, i)}
-        counts.update(Counter(item.status for item in visible))
+            visible = _visible_key_filter(session, actor)
+            visible_batch_ids = set()
+            if visible is not None:
+                keys = select(Item.batch_id, Item.key).join(Batch).where(
+                    ~Batch.run_key.startswith(ERP_RECONCILIATION_PREFIX))
+                visible_batch_ids = {row.batch_id for row in session.execute(keys).yield_per(500)
+                                     if visible(row.key)}
+                counts.update(Counter(row.status for row in current_items(session) if visible(row.key)))
         latest = session.scalar(select(Batch).where(Batch.id.in_(visible_batch_ids)).order_by(Batch.created_at.desc()).limit(1)) if visible_batch_ids else None
         worker = session.get(WorkerLease, "worker")
         today = utcnow().astimezone(BEIJING)
@@ -227,27 +255,41 @@ def batch_source_issues(batch_id: str, request: Request,
         return {"total": len(issues), "items": issues[offset:offset + limit]}
 
 
+def _records_scope(config):
+    display_after = config.records_display_after.strip() or None
+    mode = 'live' if display_after and config.adapter_mode == 'live' else None
+    return display_after, mode
+
+
 @secured.get("/records/stream")
 async def records_stream(request: Request, department: str | None = Query(None, max_length=200)):
     """按当前登录身份隔离的实时只读推送；管理员看全部，销售仅看本人负责记录。"""
     from app.services.records_stream import records_payload, stream_response
     factory = request.app.state.factory
-    runtime_dir = request.app.state.config.runtime_dir
-    return await stream_response(request, lambda: records_payload(factory, department, runtime_dir=runtime_dir, actor=require_user(request),
-        sales_user_ids=request.app.state.config.sales_user_ids))
+    config = request.app.state.config
+    display_after, mode = _records_scope(config)
+    return await stream_response(request, lambda: records_payload(
+        factory, department, runtime_dir=config.runtime_dir, actor=require_user(request),
+        sales_user_ids=config.sales_user_ids, aliases=config.sales_erp_aliases,
+        display_after=display_after, mode=mode,
+    ))
 
 
 @secured.get('/records/summary')
 def records_summary(request: Request, department: str | None = None, view: str = 'summary', actor=Depends(require_user)):
     from fastapi.responses import Response
     from app.services.records_stream import records_payload
+    config = request.app.state.config
+    display_after, mode = _records_scope(config)
     try:
         payload = records_payload(
             request.app.state.factory,
             department,
-            runtime_dir=request.app.state.config.runtime_dir,
+            runtime_dir=config.runtime_dir,
             view='directory' if view == 'directory' else 'summary',
-            actor=actor, sales_user_ids=request.app.state.config.sales_user_ids,
+            actor=actor, sales_user_ids=config.sales_user_ids,
+            aliases=config.sales_erp_aliases,
+            display_after=display_after, mode=mode,
         )
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from None
@@ -261,12 +303,17 @@ def records(request: Request, department: str | None = Query(None, max_length=20
             view: str = 'detail', actor=Depends(require_user)):
     """按当前登录身份隔离的部门日志，仅投影保存数据；管理员看全部，销售仅看本人负责记录。"""
     from app.services.records import department_records
+    config = request.app.state.config
+    display_after, mode = _records_scope(config)
     with request.app.state.factory() as session:
         try:
-            return department_records(session, department, runtime_dir=request.app.state.config.runtime_dir,
-                                      seller=seller, start=start, end=end, limit=limit, offset=offset,
-                                      keyword=keyword, status=status, view='seller' if view == 'seller' else 'detail',
-                                      actor=actor, sales_user_ids=request.app.state.config.sales_user_ids)
+            return department_records(
+                session, department, mode=mode, runtime_dir=config.runtime_dir,
+                seller=seller, start=start, end=end, limit=limit, offset=offset,
+                keyword=keyword, status=status, view='seller' if view == 'seller' else 'detail',
+                actor=actor, sales_user_ids=config.sales_user_ids,
+                aliases=config.sales_erp_aliases, display_after=display_after,
+            )
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from None
 
@@ -278,10 +325,17 @@ def items(request: Request, status: list[str] | None = Query(default=None), batc
             query = select(Item).where(Item.batch_id == batch_id).order_by(Item.updated_at.desc(), Item.id.desc())
             if selected:
                 query = query.where(Item.status.in_(selected))
-            rows = session.scalars(query).all()
+            rows = session.scalars(query).yield_per(100)
         else:
-            rows = [row for row in current_items(session) if not selected or row.status in selected]
-        return [item_view(session,row,actor) for row in rows if can_view_item(session,actor,row)][:1000]
+            permitted = _visible_key_filter(session, actor)
+            if permitted is None:
+                return []
+            rows = (row for row in current_items(session) if not selected or row.status in selected)
+            visible = (row.id for row in rows if permitted(row.key))
+            return [item_view(session, session.get(Item, item_id), actor)
+                    for item_id in islice(visible, 1000)]
+        visible = (row for row in rows if can_view_item(session, actor, row))
+        return [item_view(session, row, actor) for row in islice(visible, 1000)]
 
 
 @secured.get("/items/{item_id}")

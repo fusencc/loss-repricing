@@ -1,7 +1,7 @@
 """持久任务队列：唯一键防止定时任务重复，条件更新防止重复领取。"""
 from datetime import datetime, timezone, timedelta
 from uuid import uuid4
-from sqlalchemy import select, update, or_, and_
+from sqlalchemy import select, update, or_, and_, case
 from sqlalchemy.exc import IntegrityError
 from app.models import Audit, Batch, Execution, Item, Job, Setting
 from app.db import transaction
@@ -164,22 +164,28 @@ def current_items(session):
     """
     from collections import defaultdict
     from app.domain.types import VariantKey
-    executions = {execution.item_id: execution for execution in session.scalars(select(Execution))}
+    executions = {row.item_id: row for row in session.execute(select(
+        Execution.item_id, Execution.state, Execution.created_at, Execution.updated_at
+    ))}
     pending_states = {"submitting", "accepted", "unknown", "mismatch"}
     groups = defaultdict(list)
     # 显式历史对账只在批次页查看，不能替换当日运营记录或覆盖待核验项。
-    operational = select(Item).join(Batch).where(~Batch.run_key.startswith(ERP_RECONCILIATION_PREFIX))
-    for item in session.scalars(operational.order_by(Batch.created_at.desc(), Item.id.desc())):
+    operational = select(
+        Item.id, Item.key, Item.status, Item.phase, Item.updated_at,
+        case((Item.phase == 'blocked', Item.decision['reason_code'].as_string())).label('reason_code'),
+        case((Item.phase == 'blocked', Item.decision['trace']['evaluated_at'].as_string())).label('evaluated_at'),
+    ).join(Batch).where(~Batch.run_key.startswith(ERP_RECONCILIATION_PREFIX))
+    for item in session.execute(operational.order_by(Batch.created_at.desc(), Item.id.desc())).yield_per(500):
         groups[VariantKey.model_validate(item.key).target_identity()].append(item)
     result = []
     for rows in groups.values():
         latest = rows[0]
         pending = [row for row in rows if row.id in executions and executions[row.id].state in pending_states]
         if (not pending and latest.id not in executions and latest.phase == "blocked"
-                and latest.decision.get("reason_code") == "pending_submission"):
+                and latest.reason_code == "pending_submission"):
             # 旧记录没有显式依赖ID，以评估时刻还原依赖：请求在该时刻已存在，
             # 核验在其后终结。更早已结束的本地请求不能解释外部来源的未知提交。
-            observed = parse_stamp(latest.decision.get("trace", {}).get("evaluated_at") or latest.updated_at)
+            observed = parse_stamp(latest.evaluated_at or latest.updated_at)
             resolved = [row for row in rows if row.id in executions
                         and executions[row.id].state in {"verified", "uploaded", "failed"}
                         and parse_stamp(executions[row.id].created_at) <= observed

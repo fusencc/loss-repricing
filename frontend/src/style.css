@@ -29,20 +29,95 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   height: 41px; width: 41px; border-radius: 12px; color: #effcf9; background: #0e8275; font-size: 23px;
 }
 .login-shell {
+  position: relative; overflow: hidden;
   min-height: 100vh; display: grid; place-items: center; padding: 24px;
-  background: radial-gradient(ellipse at 16% 16%, #20505b, transparent 64%), #112b34;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Helvetica Neue", "Microsoft YaHei UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(58% 48% at 10% 96%, rgba(70, 175, 155, .20), transparent 70%),
+    radial-gradient(52% 44% at 92% 8%, rgba(100, 120, 195, .24), transparent 70%),
+    linear-gradient(180deg, #151d33 0%, #0f1626 100%);
 }
-.login-card {
-  width: min(100%, 445px); padding: 39px; border-radius: 19px; background: #fff;
-  box-shadow: 0 22px 80px #071b2373;
+.ios-login-orb {
+  position: absolute; border-radius: 50%; pointer-events: none; filter: blur(72px); opacity: .52;
+  animation: iosOrbFloat 14s ease-in-out infinite alternate;
 }
-.login-card .brand-mark { margin-bottom: 18px; }
-.login-card h1 { margin: 5px 0 8px; font-size: clamp(24px, 6vw, 32px); }
-.login-card .mode-pill { margin-top: 14px; }
-.login-form { margin-top: 22px; }
-.login-form .el-input__wrapper { min-height: 41px; }
-.login-button { width: 100%; margin-top: 9px; min-height: 42px; }
-.startup { color: #e3efef; }
+.ios-login-orb.orb-a { width: 340px; height: 340px; left: -90px; bottom: -90px; background: rgba(110, 218, 190, .28); }
+.ios-login-orb.orb-b { width: 320px; height: 320px; right: -80px; top: -80px; background: rgba(120, 140, 225, .28); animation-delay: -6s; }
+.ios-login-card {
+  position: relative; z-index: 1;
+  width: min(100%, 368px); padding: 36px 30px 30px; border-radius: 28px;
+  background: rgba(28, 36, 58, .62);
+  border: 1px solid rgba(255, 255, 255, .11);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .09) inset, 0 28px 72px rgba(3, 7, 20, .52);
+  backdrop-filter: saturate(180%) blur(32px);
+  -webkit-backdrop-filter: saturate(180%) blur(32px);
+  animation: iosCardIn .58s cubic-bezier(.22, 1, .36, 1) both;
+}
+.ios-login-brand { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.ios-login-logo {
+  width: 58px; height: 58px; border-radius: 16px; object-fit: cover; margin-bottom: 16px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .35), 0 0 0 1px rgba(255, 255, 255, .12);
+}
+.ios-login-brand h1 { font-size: 24px; font-weight: 700; letter-spacing: -.02em; color: #f2f5fb; }
+.ios-login-sub { margin-top: 6px; font-size: 13px; color: #9aa6bc; }
+.ios-login-form { margin-top: 26px; display: grid; gap: 2px; }
+.ios-login-form .el-form-item { margin-bottom: 14px; }
+.ios-login-form .el-input__wrapper {
+  min-height: 46px; padding: 0 14px; border-radius: 14px;
+  background: rgba(255, 255, 255, .07);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .08) inset !important;
+  transition: background-color .22s ease, box-shadow .24s cubic-bezier(.32, .72, 0, 1);
+}
+.ios-login-form .el-input__wrapper:hover { background: rgba(255, 255, 255, .095); }
+.ios-login-form .el-input__wrapper.is-focus {
+  background: rgba(255, 255, 255, .11);
+  box-shadow: 0 0 0 1.5px rgba(142, 224, 198, .65) inset, 0 0 0 4px rgba(142, 224, 198, .14) !important;
+}
+.ios-login-form .el-input__inner { color: #eef2f8; font-size: 15px; }
+.ios-login-form .el-input__inner::placeholder { color: #7c88a0; }
+.ios-login-form .el-input__password { color: #8f9bb2; }
+.ios-login-error {
+  margin: 0 2px 12px; padding: 9px 12px; border-radius: 12px; font-size: 12.5px; line-height: 1.5;
+  color: #ffd0d0; background: rgba(239, 98, 98, .16); border: 1px solid rgba(239, 98, 98, .28);
+}
+.ios-login-submit {
+  width: 100%; height: 46px; margin-top: 4px; border: 0; border-radius: 14px; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  font-size: 15px; font-weight: 600; letter-spacing: .01em; color: #0e2420;
+  background: linear-gradient(180deg, #9cebd2 0%, #7ad8bc 100%);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .45) inset, 0 10px 24px rgba(122, 216, 188, .24);
+  transition: transform .18s cubic-bezier(.32, .72, 0, 1), filter .18s ease, opacity .18s ease;
+}
+.ios-login-submit:hover:not(:disabled) { filter: brightness(1.05); }
+.ios-login-submit:active:not(:disabled) { transform: scale(.97); }
+.ios-login-submit:disabled { opacity: .42; cursor: not-allowed; box-shadow: none; }
+.ios-login-secondary {
+  width: 100%; height: 42px; margin-top: 10px; border-radius: 14px; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, .10); background: rgba(255, 255, 255, .05);
+  color: #cfd8e8; font-size: 13.5px; font-weight: 500;
+  transition: background-color .2s ease, transform .18s cubic-bezier(.32, .72, 0, 1);
+}
+.ios-login-secondary:hover:not(:disabled) { background: rgba(255, 255, 255, .10); }
+.ios-login-secondary:active:not(:disabled) { transform: scale(.97); }
+.ios-login-spinner {
+  width: 15px; height: 15px; border-radius: 50%;
+  border: 2px solid rgba(14, 36, 32, .24); border-top-color: #0e2420;
+  animation: iosSpin .75s linear infinite;
+}
+@keyframes iosCardIn {
+  from { opacity: 0; transform: translateY(16px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes iosOrbFloat {
+  from { transform: translate(0, 0) scale(1); }
+  to { transform: translate(22px, -18px) scale(1.08); }
+}
+@keyframes iosSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .ios-login-orb, .ios-login-card, .ios-login-spinner { animation: none; }
+}
+.startup { position: relative; z-index: 1; color: #a9b6cc; font-size: 14px; }
 
 .app-shell { min-height: 100vh; display: grid; grid-template-columns: 226px minmax(0, 1fr); }
 .sidebar {

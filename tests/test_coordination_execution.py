@@ -291,8 +291,8 @@ def test_final_send_locks_scope_missing_override_owner_before_guard(world):
     event.listen(factory.class_,'do_orm_execute',record)
     old_submit=adapter.submit
     def submit(*args):
-        # At the external boundary, the transaction retains all row locks. Scope sentinel
-        # serializes creation of an absent target override; no reliance on SQLite gap locks.
+        # Before dispatch, the authorization transaction locked the scope, ownership and users.
+        # The network call runs after that transaction commits.
         locks=[q for q in statements if 'FOR UPDATE' in q]
         assert any('settings' in q and 'settings.`key`' in q for q in locks)
         assert any('ownerships' in q for q in locks)

@@ -78,7 +78,11 @@ def read_principal(request: Request, session):
         row=session.get(UserAccount,value.get('id'))
         if not row or not row.active or row.username!=value['u'] or row.session_version!=value.get('v'): raise ValueError()
         if row.username.startswith('sales-sso:'):
-            is_admin = row.username.removeprefix('sales-sso:') in config.sales_admin_ids
+            admin_names = {n.strip() for n in config.sales_admin_names if isinstance(n, str) and n.strip()}
+            is_admin = (
+                row.username.removeprefix('sales-sso:') in config.sales_admin_ids
+                or (row.display_name or '').strip() in admin_names
+            )
             return Principal(row.id, row.username, row.display_name, 'admin' if is_admin else 'sales', is_admin)
         return principal(row)
     except (ValueError,KeyError,TypeError): raise HTTPException(401,'请先登录') from None
@@ -97,10 +101,15 @@ def password_matches(provided,expected):
     return bool(expected) and hmac.compare_digest(hashlib.sha256(provided.encode()).digest(),hashlib.sha256(expected.encode()).digest())
 
 
-def sync_sales_user(factory, profile, *, admin_ids):
+def sync_sales_user(factory, profile, *, admin_ids=(), admin_names=()):
     """按销售系统人员 ID 自动同步本地账号，不存储销售系统密码；白名单人员为管理员，其余为销售员。"""
     canonical = f"sales-sso:{profile.sales_user_id}"
-    is_admin = profile.sales_user_id in admin_ids
+    admin_name_set = {n.strip() for n in admin_names if isinstance(n, str) and n.strip()}
+    is_admin = (
+        profile.sales_user_id in admin_ids
+        or (profile.display_name or "").strip() in admin_name_set
+        or (profile.sales_username or "").strip() in admin_name_set
+    )
     target_role = "admin" if is_admin else "sales"
     target_can_correct = is_admin
     try:

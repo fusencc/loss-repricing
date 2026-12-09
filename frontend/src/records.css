@@ -154,6 +154,7 @@
 }
 .records-log-list{overflow-anchor:none}
 .records-log-pagination{display:flex;align-items:center;justify-content:center;gap:16px;padding:18px;color:var(--r-muted);font-size:13px}
+.records-log{content-visibility:auto;contain-intrinsic-size:auto 128px}
 .records-account{display:inline-flex;align-items:center;gap:8px;padding:4px 10px;border-radius:999px;border:1px solid var(--r-line);background:var(--r-glass);font-size:13px;color:var(--r-text)}
 .records-account-name{color:var(--r-muted);white-space:nowrap}
 .records-account-action{border:0;background:transparent;color:var(--r-accent,#38bdf8);font-size:13px;cursor:pointer;text-decoration:none;padding:2px 4px;border-radius:6px}

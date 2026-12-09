@@ -10,6 +10,7 @@ import {
   type Job, type Overview, type Protection, type Settings,
 } from './api'
 import RecordsPage from './RecordsPage.vue'
+import repricingLogo from './assets/repricing-logo.png'
 import { displayStatusCount, recordDisplayStates, sourceItemStatuses, type RecordDisplayState } from './records-model'
 import 'element-plus/theme-chalk/dark/css-vars.css'
 import ItemTable from './ItemTable.vue'
@@ -75,7 +76,6 @@ const loginError = ref('')
 const loginBusy = ref(false)
 const healthMode = ref('')
 const readOnly = ref(false)
-const passwordLoginAvailable = window.isSecureContext
 const overview = ref<Overview | null>(null)
 const batches = ref<Batch[]>([])
 const activeBatch = ref<(Batch & { items: Item[] }) | null>(null)
@@ -159,7 +159,7 @@ async function init() {
   if (username.value && page.value !== 'records') await loadPage()
 }
 async function login() {
-  if (!passwordLoginAvailable || loginBusy.value || !credentials.value.username.trim() || !credentials.value.password) return
+  if (loginBusy.value || !credentials.value.username.trim() || !credentials.value.password) return
   loginError.value = ''
   loginBusy.value = true
   try {
@@ -421,23 +421,34 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main v-if="!initialized" class="login-shell"><p class="startup">正在连接运营工作台…</p></main>
-  <main v-else-if="!username" class="login-shell">
-    <div class="login-card motion-page">
-      <div class="brand-mark"><el-icon><DataAnalysis /></el-icon></div>
-      <p class="eyebrow">电商运营 · 销售协作入口</p>
-      <h1>亏损补亏工作台</h1>
-      <p class="muted">销售员请直接使用公司销售系统账号密码登录，管理员使用管理账号登录。</p>
-      <span v-if="mode" class="mode-pill" :class="`mode-${mode}`">{{ modeLabel(mode) }}</span>
-      <el-alert v-if="!passwordLoginAvailable" title="请用 HTTPS 地址打开工作台后登录" type="warning" :closable="false" />
-      <el-form v-else class="login-form" autocomplete="on" label-position="top" @submit.prevent="login">
-        <el-form-item label="账号"><el-input v-model="credentials.username" id="login-username" name="username" autocomplete="username" placeholder="请输入销售系统账号或管理员账号" /></el-form-item>
-        <el-form-item label="密码"><el-input v-model="credentials.password" id="login-password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" show-password /></el-form-item>
-        <el-alert v-if="loginError" :title="loginError" type="error" show-icon :closable="false" />
-        <el-button class="login-button" type="primary" native-type="submit" :loading="loginBusy" :disabled="!credentials.username.trim() || !credentials.password">登录工作台</el-button>
+  <main v-if="!initialized" class="login-shell ios-login">
+    <div class="ios-login-orb orb-a" aria-hidden="true"></div>
+    <div class="ios-login-orb orb-b" aria-hidden="true"></div>
+    <p class="startup">正在连接…</p>
+  </main>
+  <main v-else-if="!username" class="login-shell ios-login">
+    <div class="ios-login-orb orb-a" aria-hidden="true"></div>
+    <div class="ios-login-orb orb-b" aria-hidden="true"></div>
+    <div class="login-card ios-login-card">
+      <div class="ios-login-brand">
+        <img class="ios-login-logo" :src="repricingLogo" alt="" aria-hidden="true" />
+        <h1>亏损提价</h1>
+        <p class="ios-login-sub">使用公司销售系统账号登录</p>
+      </div>
+      <el-form class="login-form ios-login-form" autocomplete="on" @submit.prevent="login">
+        <el-form-item>
+          <el-input v-model="credentials.username" id="login-username" name="username" autocomplete="username" placeholder="姓名或手机号" aria-label="账号" />
+        </el-form-item>
+        <el-form-item>
+          <el-input v-model="credentials.password" id="login-password" name="password" type="password" autocomplete="current-password" placeholder="密码" aria-label="密码" show-password />
+        </el-form-item>
+        <p v-if="loginError" class="ios-login-error" role="alert">{{ loginError }}</p>
+        <button class="ios-login-submit" type="submit" :disabled="loginBusy || !credentials.username.trim() || !credentials.password">
+          <span v-if="loginBusy" class="ios-login-spinner" aria-hidden="true"></span>
+          <span>{{ loginBusy ? '正在登录…' : '登录' }}</span>
+        </button>
       </el-form>
-      <el-button class="login-button" :disabled="!dingConfig.enabled || loginBusy" @click="dingLogin">钉钉账号登录</el-button>
-      <p class="muted">{{ dingConfig.message || (dingConfig.enabled ? '已绑定的账号可在钉钉内免登。' : '销售员直接使用销售系统账号密码登录，无需注册。') }}</p>
+      <button v-if="dingConfig.enabled" class="ios-login-secondary" type="button" :disabled="loginBusy" @click="dingLogin">钉钉快捷登录</button>
     </div>
   </main>
   <RecordsPage v-else-if="page === 'records'" :key="principal?.id || username" :mode="mode" :principal="principal" :read-only="readOnly" @logout="logout" />
