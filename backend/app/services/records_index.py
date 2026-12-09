@@ -23,7 +23,7 @@ from app.models import Batch, Execution, Item, Ownership, UserAccount
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SYNC_COOLDOWN_SECONDS = 5.0
 _SYNC_LOCKS: dict[str, Lock] = {}
 _SYNC_LOCKS_GUARD = Lock()
@@ -236,16 +236,11 @@ def _sync_index(session, index_path: Path, record_department, upload_outcome, KE
                 for r in b_rows
             }
 
-            from sqlalchemy import case
-            needs_online = (
-                Item.decision['trace']['erp_department']['department'].is_(None)
-                & (~Batch.run_key.startswith('erp-roster:'))
-            )
             q = (
                 select(
                     Item.id, Item.batch_id, Item.key, Item.status, Item.reason, Item.updated_at,
                     Item.decision['trace']['erp_department'].label('erp_department'),
-                    case((needs_online, Item.decision['trace']['online_rows']), else_=None).label('online_rows'),
+                    Item.decision['trace']['online_rows'].label('online_rows'),
                     *(Item.decision[k].label(k) for k in ('current_actual', 'target_actual', 'upload_price', 'reason_code')),
                     Execution.state,
                     Execution.response['status'].label('submit_status'),

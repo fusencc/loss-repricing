@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 from decimal import Decimal, InvalidOperation
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from sqlalchemy import case, select
+from sqlalchemy import select
 from app.models import Batch, Item, Execution, Ownership, Setting, UserAccount
 from app.services.coordination import ownership_scopes
 from app.services.decimal_display import format_decimal
@@ -472,14 +472,10 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
     allowed_erp_names = (
         actor_erp_names(actor, load_sales_aliases(session, aliases)) if restricted else None
     )
-    # 部门目录只取归属字段；仅在非 ERP 部门/名单批次时才按需提取 online_rows，避免解码大 JSON。
-    needs_online = (
-        Item.decision['trace']['erp_department']['department'].is_(None)
-        & (~Batch.run_key.startswith('erp-roster:'))
-    )
+    # 历史记录可能依赖商品在线快照来判断部门。
     item_query = (select(Item.id, Batch.id.label('batch_id'), Item.key,
                         Item.decision['trace']['erp_department'].label('erp_department'),
-                        case((needs_online, Item.decision['trace']['online_rows']), else_=None).label('online_rows'))
+                        Item.decision['trace']['online_rows'].label('online_rows'))
                   .join(Batch, Item.batch_id == Batch.id)
                   .order_by(Item.updated_at.desc(), Batch.business_date.desc(), Item.id.desc()))
     item_query = item_query.where(*directory_scope)
