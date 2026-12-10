@@ -695,13 +695,16 @@ def test_result_template_empty_manual_list_and_markdown_escape():
     assert '*reason*\nnext' not in text
 
 
-def test_warning_notice_goes_to_admin_independent_of_owner(notices_context, monkeypatch):
+def test_warning_notice_goes_to_admin_before_eight_independent_of_owner(notices_context, monkeypatch):
+    from datetime import datetime
+    from app.services.store import BEIJING
     from app.models import Item
     from app.models.notifications import Notice
     from app.services.notifications import enqueue_batch_notices, dispatch_notices
     from app.adapters.dingtalk import DingTalkClient
     factory,cfg=notices_context
     cfg.notification_mode='live';cfg.ding_enabled=True;cfg.ding_alert_userid='ding-self'
+    monkeypatch.setattr('app.services.notifications.utcnow', lambda: datetime(2026, 11, 26, 2, tzinfo=BEIJING))
     with factory.begin() as session:
         item=session.get(Item,'i');item.status='不调价'
         item.decision={'trace':{'warning_codes':['unverified_online_profit'],'warnings':['费用模型无效']}}
@@ -718,7 +721,9 @@ def test_warning_notice_goes_to_admin_independent_of_owner(notices_context, monk
     assert sum(uid=='ding-self' for uid,_,_ in sent)==1
     with factory() as session:
         n=session.scalar(select(Notice).where(Notice.recipient_id=='admin'))
+        regular=session.scalar(select(Notice).where(Notice.recipient_id!='admin'))
         assert n.summary['kind']=='warning' and n.delivery_state=='accepted'
+        assert regular.delivery_state=='pending'
 
 @pytest.mark.parametrize("mode", ["file", "demo"])
 def test_robot_skips_non_live_batches(notices_context, monkeypatch, mode):

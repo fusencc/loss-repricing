@@ -1,13 +1,9 @@
 """按明确订单号读取稳定店铺归属；不按商品提示列推测缺失订单的影响范围。"""
 from collections import defaultdict
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
-from hashlib import sha256
 from io import BytesIO
-import json
 from json import JSONDecodeError
-import logging
-import sqlite3
 from pathlib import Path
 import re
 from uuid import uuid4
@@ -95,36 +91,20 @@ def _sample_ids(settings, post):
     return sorted(samples)
 
 
-def _round_sample_ids(settings, day, post, on_warning):
+class SampleListUnavailable(SourceUnavailable):
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__('ERP 返回空样品订单名单' if reason == 'empty' else 'ERP 样品订单名单读取失败')
+
+
+def _round_sample_ids(settings, post):
     try:
         ids = _sample_ids(settings, post)
-        reason = None if ids else 'empty'
-    except Exception:
-        ids, reason = [], 'failed'
-
-    scope = [settings.environment, settings.adapter_mode, settings.erp_capture_bloc, settings.erp_capture_platform_id]
-    directory = Path(settings.runtime_dir) / 'tk-samples' / sha256(json.dumps(scope).encode()).hexdigest()
-    reused = None
-    try:
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with closing(sqlite3.connect(directory / 'daily.sqlite3', timeout=30)) as db, db:
-            db.execute('CREATE TABLE IF NOT EXISTS samples (day TEXT PRIMARY KEY, ids TEXT NOT NULL, reason TEXT)')
-            if reason is None:
-                db.execute('INSERT OR REPLACE INTO samples(day, ids) VALUES (?, ?)', (str(day), json.dumps(ids)))
-            else:
-                row = db.execute('SELECT day, ids FROM samples WHERE day <= ? AND reason IS NULL '
-                                 'ORDER BY day DESC LIMIT 1', (str(day),)).fetchone()
-                if row:
-                    reused, ids = row[0], json.loads(row[1])
-    except (OSError, sqlite3.Error) as error:
-        logging.getLogger(__name__).warning('TK 样品历史名单读写失败：%s', type(error).__name__)
-
-    if reason and on_warning:
-        try:
-            on_warning(reason, reused)
-        except Exception:
-            logging.getLogger(__name__).warning('TK 样品名单告警未入队，继续使用已选名单')
-    return ids, reason is None
+    except Exception as error:
+        raise SampleListUnavailable('failed') from error
+    if not ids:
+        raise SampleListUnavailable('empty')
+    return ids
 
 
 def _finish_sample_export(post, download, path, orders, archive):
@@ -145,22 +125,21 @@ def _finish_sample_export(post, download, path, orders, archive):
 
 
 @contextmanager
-def capture_tk_sample_orders(settings, web_session, directory, *, day, on_warning=None):
+def capture_tk_sample_orders(settings, web_session, directory):
     """每轮先查样品号并提交留档任务，其他数据采完后再下载本轮 Excel。"""
     post, download = web_session
-    ids, fresh = _round_sample_ids(settings, day, post, on_warning)
+    ids = _round_sample_ids(settings, post)
     exports, pending = [], []
-    if fresh:
-        for offset in range(0, len(ids), 1000):
-            batch = ids[offset:offset + 1000]
-            path = directory / f'tk-sample-orders-{offset // 1000 + 1:03d}.xlsx'
-            archive = {'attempts': 0, 'order_count': len(batch)}
-            exports.append(archive)
-            try:
-                archive.update(task_name=_submit_sample_export(post, batch), status='submitted')
-                pending.append((path, batch, archive))
-            except Exception as error:
-                archive.update(status='failed', filter_source='erp_sample_list', **error_evidence(error))
+    for offset in range(0, len(ids), 1000):
+        batch = ids[offset:offset + 1000]
+        path = directory / f'tk-sample-orders-{offset // 1000 + 1:03d}.xlsx'
+        archive = {'attempts': 0, 'order_count': len(batch)}
+        exports.append(archive)
+        try:
+            archive.update(task_name=_submit_sample_export(post, batch), status='submitted')
+            pending.append((path, batch, archive))
+        except Exception as error:
+            archive.update(status='failed', filter_source='erp_sample_list', **error_evidence(error))
     try:
         yield ids, exports
     finally:

@@ -207,9 +207,11 @@ def test_cache_detects_corrupted_version_and_separates_synthetic_environment(tmp
 
 
 def test_workflow_refreshes_daily_fees_before_erp_collection(tmp_path,monkeypatch):
+    from contextlib import nullcontext
     from app.services import erp_workflow
     settings,_,_,_=setup(tmp_path)
     events=[]
+    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext((['SAMPLE'], [])))
     monkeypatch.setattr(erp_workflow,'ERP_DEPARTMENTS',('D1',))
     monkeypatch.setattr(erp_workflow,'refresh_daily_fees',lambda s, **kwargs:events.append('fees'))
     monkeypatch.setattr(erp_workflow,'query_current_erp_fx',lambda s: {'ref': 'test-fx'})

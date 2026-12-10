@@ -16,7 +16,7 @@ from app.adapters.erp_web import ErpAccountRateLimited
 from app.adapters.erp_rates import query_current_erp_fx
 from app.adapters.erp_detail_capture import capture_erp_details
 from app.adapters.erp_order_loss import prepare_order_losses
-from app.adapters.erp_order_headers import capture_order_headers, capture_tk_sample_orders
+from app.adapters.erp_order_headers import SampleListUnavailable, capture_order_headers, capture_tk_sample_orders
 from app.adapters.current_pricing_fees import capture_current_fees, refresh_daily_fees
 from app.adapters.sales_price_reference import capture_sku_price_references
 from app.adapters.erp_pricing import prepare_pricing
@@ -55,7 +55,7 @@ def filter_candidate_history(settings, targets, *, client=None, auth=None):
 
 
 def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, progress=None, on_department=None,
-                 departments_to_collect=None, business_date=None, on_sample_warning=None):
+                 departments_to_collect=None, business_date=None):
     """采集单产品订单并按部门算价；指定采集编号时回放。"""
     if departments_to_collect is None:
         departments_to_collect = ERP_DEPARTMENTS
@@ -86,7 +86,7 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
         try:
             web_session = resources.enter_context(_session(settings))
             samples, sample_exports = resources.enter_context(
-                capture_tk_sample_orders(settings, web_session, directory, day=day, on_warning=on_sample_warning))
+                capture_tk_sample_orders(settings, web_session, directory))
             summary['tk_sample_exports'] = sample_exports
             try:
                 daily_fees = refresh_daily_fees(settings, client=client, auth=auth)
@@ -125,6 +125,10 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
                 except Exception as error:
                     result.update(_workflow_failure(error, capture))
                 write_json(manifest, summary)
+        except SampleListUnavailable as error:
+            summary.update(_workflow_failure(error), status='blocked', sample_list_failure=error.reason,
+                           rate_limit_observed=isinstance(error.__cause__, ErpAccountRateLimited))
+            return summary
         except Exception as error:
             summary.update(_workflow_failure(error))
             return summary

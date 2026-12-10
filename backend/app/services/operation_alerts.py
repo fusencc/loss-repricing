@@ -39,10 +39,10 @@ def enqueue_operation_alert(session, code, reference, at, *, job_id=None, error_
             raise
 
 
-def enqueue_sample_alert(session, day, reason, reused_date, job_id):
-    enqueue_operation_alert(session, 'sample_list', str(day), utcnow(), job_id=job_id,
-                            details={'day': str(day), 'reason': reason,
-                                     'reused_date': str(reused_date) if reused_date else None})
+def enqueue_sample_alert(session, day, reason, job_id):
+    # 旧版同日告警可能已入队，不能覆盖或压掉新版的阻断告警。
+    enqueue_operation_alert(session, 'sample_list', f'{day}:blocked', utcnow(), job_id=job_id,
+                            details={'day': str(day), 'reason': reason})
 
 
 def watch_operations(factory, now):
@@ -70,8 +70,11 @@ def operation_card(summary):
     lines = [f'**{TITLE}**', f'发现时间（北京时间）：{at:%Y-%m-%d %H:%M:%S}', MESSAGES[summary['code']]]
     if summary['code'] == 'sample_list':
         reason = 'ERP 返回空名单' if summary['reason'] == 'empty' else 'ERP 名单分页读取失败'
-        reused = summary['reused_date']
-        action = f'已沿用 {reused} 的样品名单。' if reused else '没有可沿用的历史名单，按空名单继续。'
+        if 'reused_date' in summary:  # 旧版已经入队的告警仍按当时的处理结果展示。
+            reused = summary['reused_date']
+            action = f'已沿用 {reused} 的样品名单。' if reused else '没有可沿用的历史名单，按空名单继续。'
+        else:
+            action = '本轮已阻断，未使用历史名单。后台将重试。'
         lines.append(f"业务日期：{summary['day']}；{reason}。{action}")
     if summary.get('job_id'):
         lines.append(f"任务编号：`{summary['job_id']}`")

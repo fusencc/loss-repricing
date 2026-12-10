@@ -49,17 +49,16 @@ def run_daily_departments(service, job, day):
             if current.owner == job.owner:
                 current.payload = {**current.payload, **changes}
 
-    def sample_warning(reason, reused_date):
-        try:
-            with transaction(service.factory) as session:
-                operation_alerts.enqueue_sample_alert(session, day, reason, reused_date, job.id)
-        except Exception as exc:
-            event('worker.notice_dispatch_failed', exception=exc, job_id=job.id)
-
     def collect_departments(ready):
         result = run_workflow(config.model_copy(update={'live_submit_enabled': False}),
-                              on_department=ready, departments_to_collect=collect,
-                              business_date=day, on_sample_warning=sample_warning)
+                              on_department=ready, departments_to_collect=collect, business_date=day)
+        if result.get('sample_list_failure'):
+            try:
+                with transaction(service.factory) as session:
+                    operation_alerts.enqueue_sample_alert(session, day, result['sample_list_failure'], job.id)
+            except Exception as exc:
+                event('worker.notice_dispatch_failed', exception=exc, job_id=job.id)
+            raise SourceUnavailable('TK 样品订单名单不可用，本轮提价已阻断')
         if group_capture_id := result.get('group_capture_id'):
             checkpoint(group_capture_id=group_capture_id)
 
@@ -67,7 +66,7 @@ def run_daily_departments(service, job, day):
         return scope['status'] != 'failed' and scope.get('fx_status') != 'unavailable'
 
     with ThreadPoolExecutor(max_workers=len(ERP_DEPARTMENTS)) as uploads:
-        pending = {uploads.submit(execute, saved_id=batch_id): name for name, batch_id in saved.items()}
+        pending = {}
 
         def ready(scope):
             # 汇率缺失的部门留给日任务重试，不能登记为空部门。
@@ -77,6 +76,8 @@ def run_daily_departments(service, job, day):
         if collect:
             collect_departments(ready)
             unavailable.extend(name for name in collect if name not in pending.values())
+        # 本轮若需新采集，样品名单阻断时也不续跑尚未提交的旧批次。
+        pending.update((uploads.submit(execute, saved_id=batch_id), name) for name, batch_id in saved.items())
         for future in as_completed(pending):
             name = pending[future]
             try:

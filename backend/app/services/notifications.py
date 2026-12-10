@@ -452,7 +452,8 @@ def _dispatch_notices(factory,config,owner, *, notice_ids=None):
                         if elapsed < previous['retry_after_seconds']:
                             continue
                     operation = _operation_notice(notice)
-                    may_send = client is not None and utcnow().astimezone(BEIJING).hour >= 8
+                    admin_alert = _admin_alert(notice)
+                    may_send = client is not None and (admin_alert or utcnow().astimezone(BEIJING).hour >= 8)
                     name = notice.summary.get('erp_salesperson')
                     if 'erp_salesperson' in notice.summary:
                         if not name:
@@ -491,9 +492,9 @@ def _dispatch_notices(factory,config,owner, *, notice_ids=None):
                                         if _warning_notice(notice) else _summary(current,bool(notice.parent_id)))
                         notice.summary=dict(notice.summary, unassigned=any(resolve(session,i.key) is None for i in current))
                     if not may_send:
-                        # 早间通知留在持久队列，回执查询照常进行。
+                        # 非告警的早间通知留在持久队列，回执查询照常进行。
                         continue
-                    if _admin_alert(notice):
+                    if admin_alert:
                         userid = getattr(config, 'ding_alert_userid', '')
                         error = '管理员告警未配置钉钉userid，未发送'
                     elif name:

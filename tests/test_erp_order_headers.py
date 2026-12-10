@@ -102,7 +102,7 @@ def _capture_samples(tmp_path, handler):
 
     settings = Settings(_env_file=None, runtime_dir=tmp_path, erp_username='U', erp_password='P')
     with httpx.Client(transport=httpx.MockTransport(serve)) as client, _session(settings, client) as session:
-        with capture_tk_sample_orders(settings, session, tmp_path, day='2026-11-26') as captured:
+        with capture_tk_sample_orders(settings, session, tmp_path) as captured:
             pass
         return captured
 
@@ -247,9 +247,8 @@ def test_sample_export_stays_with_known_task_and_continues_other_chunks(tmp_path
 
 @pytest.mark.parametrize('last_status,expected_calls', [(200, 3), (503, 3), (403, 1)])
 def test_sample_retry_budget_is_per_page(tmp_path, monkeypatch, last_status, expected_calls):
-    from unittest.mock import Mock
     from app.adapters.erp_bulk_capture import _session
-    from app.adapters.erp_order_headers import capture_tk_sample_orders
+    from app.adapters.erp_order_headers import SampleListUnavailable, capture_tk_sample_orders
 
     pages = []
     monkeypatch.setattr('app.adapters.erp_bulk_capture.sleep', lambda delay: None)
@@ -271,60 +270,40 @@ def test_sample_retry_budget_is_per_page(tmp_path, monkeypatch, last_status, exp
         return httpx.Response(200, json={'code': 0, 'data': {'records': [], 'pages': 2}})
 
     settings = Settings(_env_file=None, runtime_dir=tmp_path, erp_username='U', erp_password='P')
-    warning = Mock()
     with httpx.Client(transport=httpx.MockTransport(handler)) as client, _session(settings, client) as session:
-        with capture_tk_sample_orders(settings, session, tmp_path, day='2026-11-26', on_warning=warning) as captured:
-            assert captured == ([], [])
-    warning.assert_called_once_with('empty' if last_status == 200 else 'failed', None)
+        with pytest.raises(SampleListUnavailable) as failure, capture_tk_sample_orders(settings, session, tmp_path):
+            pytest.fail('名单为空或任一页失败时不能进入采集流程')
+    assert failure.value.reason == ('empty' if last_status == 200 else 'failed')
     assert pages == [1] + [2] * expected_calls
 
 
-def test_sample_list_refreshes_each_run_and_falls_back_only_to_a_previous_success(tmp_path):
+def test_sample_list_refreshes_each_run_and_never_uses_legacy_history(tmp_path):
+    from hashlib import sha256
+    import sqlite3
     from unittest.mock import Mock
-    from app.adapters.erp_order_headers import _round_sample_ids
+    from app.adapters.erp_order_headers import SampleListUnavailable, _round_sample_ids
 
-    def page(*orders):
-        return {'pages': 1, 'records': [{'orderid': order} for order in orders]}
+    def page(*orders, pages=1):
+        return {'pages': pages, 'records': [{'orderid': order} for order in orders]}
 
     settings = Settings(_env_file=None, runtime_dir=tmp_path)
-    post = Mock(side_effect=[page('OLD'), page('NEW'), page('LATER-TODAY'), page('FUTURE'), page(),
-                             dict(page('PARTIAL'), pages=2), OSError(), page(), page('RECOVERED')])
-    warning = Mock(side_effect=RuntimeError('outbox unavailable'))
+    scope = [settings.environment, settings.adapter_mode, settings.erp_capture_bloc, settings.erp_capture_platform_id]
+    legacy = tmp_path / 'tk-samples' / sha256(json.dumps(scope).encode()).hexdigest() / 'daily.sqlite3'
+    legacy.parent.mkdir(parents=True)
+    with sqlite3.connect(legacy) as db:
+        db.execute('CREATE TABLE samples (day TEXT PRIMARY KEY, ids TEXT NOT NULL, reason TEXT)')
+        db.execute('INSERT INTO samples(day, ids) VALUES (?, ?)', ('2026-11-25', '["OLD"]'))
+    previous = legacy.read_bytes()
+    post = Mock(side_effect=[page('FRESH'), page(), page('PARTIAL', pages=2), OSError(), page('RECOVERED')])
 
-    def select(day):
-        return _round_sample_ids(settings, day, post, warning)
-
-    assert select('2026-11-20') == (['OLD'], True)
-    assert select('2026-11-24') == (['NEW'], True)
-    assert select('2026-11-24') == (['LATER-TODAY'], True)
-    assert select('2026-11-28') == (['FUTURE'], True)
-    warning.assert_not_called()
-    assert select('2026-11-24') == (['LATER-TODAY'], False)
-    warning.assert_called_with('empty', '2026-11-24')
-    assert select('2026-11-25') == (['LATER-TODAY'], False)
-    warning.assert_called_with('failed', '2026-11-24')
-    assert select('2026-11-19') == ([], False)
-    warning.assert_called_with('empty', None)
-    assert select('2026-11-25') == (['RECOVERED'], True)
-    assert post.call_count == 9
-
-
-@pytest.mark.parametrize('change', [{'environment': 'staging'}, {'adapter_mode': 'file'}, {'erp_capture_bloc': 'Other'},
-                                    {'erp_capture_platform_id': 'Other'}])
-def test_sample_fallback_does_not_cross_scopes(tmp_path, change):
-    from unittest.mock import Mock
-    from app.adapters.erp_order_headers import _round_sample_ids
-
-    settings = Settings(_env_file=None, runtime_dir=tmp_path)
-    post = Mock(return_value={'pages': 1, 'records': [{'orderid': 'PRIVATE'}]})
-    assert _round_sample_ids(settings, '2026-11-25', post, None) == (['PRIVATE'], True)
-    other = settings.model_copy(update=change)
-    post.return_value = {'pages': 1, 'records': []}
-    warning = Mock()
-    for day in ['2026-11-25', '2026-11-26', '2026-11-26']:
-        assert _round_sample_ids(other, day, post, warning) == ([], False)
-        warning.assert_called_with('empty', None)
-    assert post.call_count == 4
+    assert _round_sample_ids(settings, post) == ['FRESH']
+    for reason in ('empty', 'failed'):
+        with pytest.raises(SampleListUnavailable) as failure:
+            _round_sample_ids(settings, post)
+        assert failure.value.reason == reason
+    assert _round_sample_ids(settings, post) == ['RECOVERED']
+    assert post.call_count == 5
+    assert legacy.read_bytes() == previous
 
 
 def test_deferred_sample_export_finds_its_task_after_newer_finance_exports(monkeypatch):
@@ -367,9 +346,9 @@ def test_overlapping_rounds_refresh_and_archive_their_own_sample_orders(tmp_path
     morning, noon = tmp_path / 'morning', tmp_path / 'noon'
     morning.mkdir()
     noon.mkdir()
-    with capture_tk_sample_orders(settings, (post, download), morning, day='2026-11-25') as (early_ids, early):
+    with capture_tk_sample_orders(settings, (post, download), morning) as (early_ids, early):
         assert early_ids == ['MORNING'] and downloads == []
-        with capture_tk_sample_orders(settings, (post, download), noon, day='2026-11-25') as (later_ids, later):
+        with capture_tk_sample_orders(settings, (post, download), noon) as (later_ids, later):
             assert later_ids == ['NOON'] and tasks == ['MORNING', 'NOON'] and downloads == []
         assert downloads == ['NOON']
     assert downloads == ['NOON', 'MORNING']
