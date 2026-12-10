@@ -11,16 +11,15 @@ import httpx
 from app.adapters.base import SourceUnavailable
 from app.adapters.erp_web import error_evidence
 from app.adapters.erp_bulk_capture import BUSINESS_FIELDS, ORDER_EXPORT, _save_xlsx, _workbook, finance_batch_scope
-from app.adapters.erp_order_headers import _wait_sample_export
+from app.adapters.erp_order_headers import wait_order_export
 from app.adapters.erp_pricing import MORNING_VERSION, MORNING_FILTERS, candidate_margin_limit
 
 
-def capture_morning(settings, created_day, directory, web_session, samples, *, progress=None):
+def capture_morning(settings, created_day, directory, web_session, *, progress=None):
     post, download = web_session
     groups, pending = [], {}
     seen, conflicts = set(), set()
     counts = defaultdict(Counter)
-    samples = set(samples)
     start, queried = monotonic(), datetime.now(timezone.utc).isoformat()
     for source, flag in MORNING_FILTERS.items():
         filters = {'orderOptimizeList': ['few', flag], 'platformId': settings.erp_capture_platform_id,
@@ -46,7 +45,7 @@ def capture_morning(settings, created_day, directory, web_session, samples, *, p
         name = pending[source]
         rejected = group['rejected_rows']
         try:
-            task = _wait_sample_export(post, name)
+            task = wait_order_export(post, name)
             if not task:
                 raise SourceUnavailable(f'ERP 单产品导出失败：{name}')
             polled = datetime.now(timezone.utc).isoformat()
@@ -54,7 +53,7 @@ def capture_morning(settings, created_day, directory, web_session, samples, *, p
             group['files'].append(_save_xlsx(Path(directory), f'{source}.xlsx', content))
             downloaded = datetime.now(timezone.utc).isoformat()
             rows, columns = _workbook(content, BUSINESS_FIELDS, rejected, required_columns=(
-                '修正一次毛利', '创建时间', '部门', '销售员', '店铺', '商品SKU列表', 'item ID', '订单属性', '实体仓库名称'))
+                '修正一次毛利', '订单金额', '创建时间', '部门', '销售员', '店铺', '商品SKU列表', 'item ID', '订单属性', '实体仓库名称'))
         except (SourceUnavailable, httpx.HTTPError, ValueError) as error:
             group.update(stage='failed', **error_evidence(error))
             continue
@@ -80,7 +79,11 @@ def capture_morning(settings, created_day, directory, web_session, samples, *, p
                 continue
             department_counts = counts[fields['部门'] or '未分配']
             department_counts[source + '_hits'] += 1
-            if order in samples:
+            try:
+                zero_amount = Decimal(str(fields['订单金额'])) == 0
+            except InvalidOperation:
+                zero_amount = False
+            if zero_amount:
                 department_counts[source + '_samples'] += 1
                 group['excluded_candidate_order_ids'].append(order)
                 continue

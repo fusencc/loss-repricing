@@ -16,7 +16,7 @@ from app.adapters.erp_web import ErpAccountRateLimited
 from app.adapters.erp_rates import query_current_erp_fx
 from app.adapters.erp_detail_capture import capture_erp_details
 from app.adapters.erp_order_loss import prepare_order_losses
-from app.adapters.erp_order_headers import SampleListUnavailable, capture_order_headers, capture_tk_sample_orders
+from app.adapters.erp_order_headers import SampleListUnavailable, capture_order_headers, read_tk_sample_list
 from app.adapters.current_pricing_fees import capture_current_fees, refresh_daily_fees
 from app.adapters.sales_price_reference import capture_sku_price_references
 from app.adapters.erp_pricing import prepare_pricing
@@ -81,13 +81,11 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
     with httpx.Client(timeout=60, trust_env=False, follow_redirects=False) as client, ExitStack() as resources:
         auth = SalesAuth(settings, client)
         day = business_date or datetime.now(BEIJING).date()
-        # 先登记清单写入，退出时先收样品 Excel，再把各任务的最终结果写入清单。
+        # 退出时写入本轮采集结果。
         resources.callback(write_json, manifest, summary)
         try:
             web_session = resources.enter_context(_session(settings))
-            samples, sample_exports = resources.enter_context(
-                capture_tk_sample_orders(settings, web_session, directory))
-            summary['tk_sample_exports'] = sample_exports
+            summary['tk_sample_list_count'] = len(read_tk_sample_list(settings, web_session[0]))
             try:
                 daily_fees = refresh_daily_fees(settings, client=client, auth=auth)
             except SourceUnavailable as error:
@@ -97,11 +95,10 @@ def run_workflow(settings, *, capture_id=None, evidence=None, exports=None, prog
             if progress:
                 progress('阶段 1/2：采集本轮订单原表。')
             raw = capture_morning(settings, created_day=day - timedelta(days=1), directory=directory,
-                                  web_session=web_session, samples=samples, progress=progress)
+                                  web_session=web_session, progress=progress)
             summary['morning_capture'] = raw['summary']
             excluded = {order for group in raw['groups'] for order in group.get('excluded_candidate_order_ids', ())}
-            raw['tk_sample_order_ids'] = sorted(excluded.intersection(samples))
-            summary['tk_sample_list_count'] = len(samples)
+            raw['tk_sample_order_ids'] = sorted(excluded)
             summary['excluded_orders'] = len(excluded)
             parent = save_capture(settings.runtime_dir, raw)
             summary['tk_sample_orders'] = len(parent['tk_sample_order_ids'])

@@ -207,11 +207,10 @@ def test_cache_detects_corrupted_version_and_separates_synthetic_environment(tmp
 
 
 def test_workflow_refreshes_daily_fees_before_erp_collection(tmp_path,monkeypatch):
-    from contextlib import nullcontext
     from app.services import erp_workflow
     settings,_,_,_=setup(tmp_path)
     events=[]
-    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext((['SAMPLE'], [])))
+    monkeypatch.setattr(erp_workflow, 'read_tk_sample_list', lambda *a, **k: ['SAMPLE'])
     monkeypatch.setattr(erp_workflow,'ERP_DEPARTMENTS',('D1',))
     monkeypatch.setattr(erp_workflow,'refresh_daily_fees',lambda s, **kwargs:events.append('fees'))
     monkeypatch.setattr(erp_workflow,'query_current_erp_fx',lambda s: {'ref': 'test-fx'})
@@ -272,9 +271,9 @@ def test_workflow_retries_incomplete_shop_reads_once_before_department_pricing(
     fee_client.event_hooks['request'].append(shop_request)
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', refresh)
     monkeypatch.setattr(erp_workflow, '_capture_erp_fx', lambda *_: None)
-    monkeypatch.setattr(erp_workflow, '_session', lambda *_: nullcontext())
+    monkeypatch.setattr(erp_workflow, '_session', lambda *_: nullcontext((None, None)))
     monkeypatch.setattr(erp_workflow, 'capture_morning', lambda *a, **k: {'groups': [], 'summary': {}, 'capture_complete': True})
-    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext(([], [])))
+    monkeypatch.setattr(erp_workflow, 'read_tk_sample_list', lambda *a, **k: [])
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda runtime, capture: {'capture_id': 'capture', **capture})
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, departments: (
         {department: {'department': department, 'capture_complete': True, 'cleaning_status': 'saved'}

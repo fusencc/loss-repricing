@@ -13,7 +13,7 @@ from pydantic import SecretStr
 from benchmark_erp_department_capture import CaptureError, ROOT, Reporter, load_config, save_json
 from benchmark_erp_void_orders import CHINA, order_text, xlsx_rows
 from app.adapters.erp_bulk_capture import BLOCKED_LIST, ORDER_EXPORT, _session
-from app.adapters.erp_order_headers import _wait_sample_export
+from app.adapters.erp_order_headers import wait_order_export
 
 DEPARTMENT = 'Tiktok一部'
 BATCH_SIZE = 1000
@@ -24,7 +24,7 @@ def fetch_book(post, download, filters, path, day, bloc):
     match = re.search(r'下载任务【([^】]+)】', receipt) if isinstance(receipt, str) else None
     if not match:
         raise CaptureError('ERP 未返回导出任务名')
-    task = _wait_sample_export(post, match[1])
+    task = wait_order_export(post, match[1])
     if not task or not task.get('downloadUrl'):
         raise CaptureError('ERP 导出失败或缺少下载地址')
     staging = path.with_suffix('.part.xlsx')

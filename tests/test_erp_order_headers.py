@@ -77,178 +77,10 @@ def test_header_failed_batch_only_skips_current_orders(tmp_path, failure):
         (['O2'], 'rate_limited' if failure == 'rate' else 'access_denied')]
 
 
-def _sample_workbook(orders):
-    from io import BytesIO
-    from openpyxl import Workbook
-
-    book = Workbook()
-    book.active.append(['订单编号'])
-    for order in orders:
-        book.active.append([order])
-    file = BytesIO()
-    book.save(file)
-    book.close()
-    return file.getvalue()
-
-
-def _capture_samples(tmp_path, handler):
-    from app.adapters.erp_bulk_capture import _session
-    from app.adapters.erp_order_headers import capture_tk_sample_orders
-
-    def serve(request):
-        if request.url.path.endswith('/login'):
-            return httpx.Response(200, json={'code': 200, 'data': {'accessToken': 'test'}})
-        return handler(request)
-
-    settings = Settings(_env_file=None, runtime_dir=tmp_path, erp_username='U', erp_password='P')
-    with httpx.Client(transport=httpx.MockTransport(serve)) as client, _session(settings, client) as session:
-        with capture_tk_sample_orders(settings, session, tmp_path) as captured:
-            pass
-        return captured
-
-
-@pytest.mark.parametrize('responses,expected_status', [
-    (['workbook'], 'complete'),
-    (['timeout', 'partial', 'workbook'], 'complete'),
-    (['timeout', 'partial', 503], 'failed'),
-    ([503, 503, 503], 'failed'),
-    ([403], 'failed'),
-])
-def test_daily_sample_ids_are_independent_of_excel(tmp_path, responses, expected_status):
-    from app.adapters.erp_bulk_capture import BLOCKED_LIST, ORDER_EXPORT, TASKS
-
-    exports = []
-    pages = []
-    downloads = []
-
-    def handler(request):
-        path = request.url.path
-        if request.method == 'GET':
-            downloads.append(path)
-            result = responses[min(len(downloads), len(responses)) - 1]
-            if result == 'timeout':
-                raise httpx.ReadTimeout('download timed out')
-            if result == 'partial':
-                return httpx.Response(200, content=b'PK\x03\x04incomplete')
-            if result == 'workbook':
-                return httpx.Response(200, content=_sample_workbook(['O002']))
-            return httpx.Response(result)
-        body = json.loads(request.content)
-        if path == BLOCKED_LIST:
-            page = body['page']
-            settings = Settings(_env_file=None)
-            assert body == {'sampleOrder': '1', 'ptid': settings.erp_capture_platform_id,
-                            'blocs': settings.erp_capture_bloc, 'limit': 999, 'page': page}
-            pages.append(page)
-            orders = [f'O{i:03d}' for i in range(101)]
-            return httpx.Response(200, json={'code': 0, 'data': {
-                'pages': 1, 'records': [{'orderid': order} for order in orders]}})
-        if path == ORDER_EXPORT:
-            exports.append(body['orderIdList'])
-            return httpx.Response(200, json={'code': 200, 'data': '下载任务【样品订单表】'})
-        assert path == TASKS
-        return httpx.Response(200, json={'code': 200, 'data': [
-            {'fileName': '样品订单表', 'source': 'orderList', 'status': 'success', 'downloadUrl': '/sample'}]})
-
-    ids, files = _capture_samples(tmp_path, handler)
-    assert ids == [f'O{i:03d}' for i in range(101)]
-    assert downloads == ['/sample'] * len(responses)
-    assert files[0]['attempts'] == len(downloads)
-    assert files[0]['status'] == expected_status
-    assert files[0]['order_count'] == 101
-    if expected_status == 'failed':
-        assert files[0]['filter_source'] == 'erp_sample_list'
-    else:
-        assert Path(files[0]['file']).is_file()
-    assert pages == [1]
-    assert exports == [[f'O{i:03d}' for i in range(101)]]
-
-
-@pytest.mark.parametrize('fault,first_trace', [
-    ('submission_timeout', ['submit']),
-    ('unbound', ['submit']),
-    ('pending', ['submit', 'poll', 'poll', 'poll']),
-    ('query_unavailable', ['submit', 'poll', 'poll', 'poll']),
-    ('query_recovers', ['submit', 'poll', 'poll', 'get']),
-    ('query_resets_on_pending', ['submit'] + ['poll'] * 6 + ['get']),
-    ('task_failed_once', ['submit', 'poll', 'submit', 'poll', 'get']),
-    ('task_failed', ['submit', 'poll'] * 3),
-])
-def test_sample_export_stays_with_known_task_and_continues_other_chunks(tmp_path, monkeypatch, fault, first_trace):
-    from app.adapters.erp_bulk_capture import BLOCKED_LIST, ORDER_EXPORT, TASKS
-
-    poll_limit = 7 if fault in ('query_unavailable', 'query_resets_on_pending') else 3
-    monkeypatch.setattr('app.adapters.erp_order_headers.EXPORT_POLL_LIMIT', poll_limit)
-    orders = [f'O{i:04d}' for i in range(1001)]
-    traces = {'first': [], 'second': []}
-    from app.adapters import erp_order_headers
-    wait = erp_order_headers._wait_sample_export
-    polling = None
-
-    def wait_for_chunk(post, name):
-        nonlocal polling
-        polling = name
-        return wait(post, name)
-
-    monkeypatch.setattr(erp_order_headers, '_wait_sample_export', wait_for_chunk)
-
-    def handler(request):
-        path = request.url.path
-        if request.method == 'GET':
-            chunk = path.lstrip('/')
-            traces[chunk].append('get')
-            return httpx.Response(200, content=_sample_workbook(['O0000' if chunk == 'first' else 'O1000']))
-        body = json.loads(request.content)
-        if path == BLOCKED_LIST:
-            offset = (body['page'] - 1) * 100
-            return httpx.Response(200, json={'code': 0, 'data': {
-                'pages': 11, 'records': [{'orderid': order} for order in orders[offset:offset + 100]]}})
-        if path == ORDER_EXPORT:
-            chunk = 'first' if body['orderIdList'][0] == 'O0000' else 'second'
-            traces[chunk].append('submit')
-            if chunk == 'first' and fault == 'submission_timeout':
-                raise httpx.ReadTimeout('ERP accepted the task but the response timed out')
-            data = '' if chunk == 'first' and fault == 'unbound' else f'下载任务【{chunk}】'
-            return httpx.Response(200, json={'code': 200, 'data': data})
-        assert path == TASKS
-        chunk = polling
-        assert traces['second'][:1] == ['submit']
-        traces[chunk].append('poll')
-        polls = traces[chunk].count('poll')
-        status = 'success'
-        if chunk == 'first':
-            if fault == 'pending':
-                status = 'pending'
-            if fault == 'query_unavailable':
-                return httpx.Response(503)
-            if fault == 'query_recovers' and polls == 1:
-                raise httpx.RemoteProtocolError('incomplete response')
-            if fault == 'query_resets_on_pending':
-                if polls in (1, 2, 4, 5):
-                    return httpx.Response(503)
-                if polls == 3:
-                    status = 'pending'
-            if fault == 'task_failed' or (fault == 'task_failed_once' and traces[chunk].count('submit') == 1):
-                status = 'failed'
-        return httpx.Response(200, json={'code': 200, 'data': [
-            {'fileName': chunk, 'source': 'orderList', 'status': status, 'downloadUrl': f'/{chunk}'}]})
-
-    ids, files = _capture_samples(tmp_path, handler)
-    assert ids == orders
-    assert traces == {'first': first_trace, 'second': ['submit', 'poll', 'get']}
-    assert files[0]['attempts'] == first_trace.count('get')
-    if 'get' in first_trace:
-        assert files[0]['status'] == 'complete'
-    else:
-        assert files[0]['status'] == 'failed' and files[0]['filter_source'] == 'erp_sample_list'
-    assert files[1]['status'] == 'complete'
-    assert Path(files[1]['file']).is_file()
-
-
 @pytest.mark.parametrize('last_status,expected_calls', [(200, 3), (503, 3), (403, 1)])
 def test_sample_retry_budget_is_per_page(tmp_path, monkeypatch, last_status, expected_calls):
     from app.adapters.erp_bulk_capture import _session
-    from app.adapters.erp_order_headers import SampleListUnavailable, capture_tk_sample_orders
+    from app.adapters.erp_order_headers import SampleListUnavailable, read_tk_sample_list
 
     pages = []
     monkeypatch.setattr('app.adapters.erp_bulk_capture.sleep', lambda delay: None)
@@ -271,8 +103,8 @@ def test_sample_retry_budget_is_per_page(tmp_path, monkeypatch, last_status, exp
 
     settings = Settings(_env_file=None, runtime_dir=tmp_path, erp_username='U', erp_password='P')
     with httpx.Client(transport=httpx.MockTransport(handler)) as client, _session(settings, client) as session:
-        with pytest.raises(SampleListUnavailable) as failure, capture_tk_sample_orders(settings, session, tmp_path):
-            pytest.fail('名单为空或任一页失败时不能进入采集流程')
+        with pytest.raises(SampleListUnavailable) as failure:
+            read_tk_sample_list(settings, session[0])
     assert failure.value.reason == ('empty' if last_status == 200 else 'failed')
     assert pages == [1] + [2] * expected_calls
 
@@ -281,7 +113,7 @@ def test_sample_list_refreshes_each_run_and_never_uses_legacy_history(tmp_path):
     from hashlib import sha256
     import sqlite3
     from unittest.mock import Mock
-    from app.adapters.erp_order_headers import SampleListUnavailable, _round_sample_ids
+    from app.adapters.erp_order_headers import SampleListUnavailable, read_tk_sample_list
 
     def page(*orders, pages=1):
         return {'pages': pages, 'records': [{'orderid': order} for order in orders]}
@@ -296,17 +128,17 @@ def test_sample_list_refreshes_each_run_and_never_uses_legacy_history(tmp_path):
     previous = legacy.read_bytes()
     post = Mock(side_effect=[page('FRESH'), page(), page('PARTIAL', pages=2), OSError(), page('RECOVERED')])
 
-    assert _round_sample_ids(settings, post) == ['FRESH']
+    assert read_tk_sample_list(settings, post) == ['FRESH']
     for reason in ('empty', 'failed'):
         with pytest.raises(SampleListUnavailable) as failure:
-            _round_sample_ids(settings, post)
+            read_tk_sample_list(settings, post)
         assert failure.value.reason == reason
-    assert _round_sample_ids(settings, post) == ['RECOVERED']
+    assert read_tk_sample_list(settings, post) == ['RECOVERED']
     assert post.call_count == 5
     assert legacy.read_bytes() == previous
 
 
-def test_deferred_sample_export_finds_its_task_after_newer_finance_exports(monkeypatch):
+def test_order_export_finds_its_task_after_newer_finance_exports(monkeypatch):
     from app.adapters import erp_order_headers as headers
 
     monkeypatch.setattr(headers, 'EXPORT_POLL_LIMIT', 3)
@@ -316,41 +148,5 @@ def test_deferred_sample_export_finds_its_task_after_newer_finance_exports(monke
         names = [f'finance-{n}' for n in range(100)] if body['pageNum'] == 1 else ['sample']
         return {'records': [dict(fileName=n, source='orderList', status='success', downloadUrl=n) for n in names]}
 
-    assert headers._wait_sample_export(post, 'sample')['downloadUrl'] == 'sample'
+    assert headers.wait_order_export(post, 'sample')['downloadUrl'] == 'sample'
     assert pages == [1, 2]
-
-
-def test_overlapping_rounds_refresh_and_archive_their_own_sample_orders(tmp_path):
-    from app.adapters.erp_bulk_capture import BLOCKED_LIST, ORDER_EXPORT, TASKS
-    from app.adapters.erp_order_headers import capture_tk_sample_orders
-
-    inbox = iter(['MORNING', 'NOON'])
-    tasks = []
-    downloads = []
-
-    def post(path, body, **kwargs):
-        if path == BLOCKED_LIST:
-            return {'pages': 1, 'records': [{'orderid': next(inbox)}]}
-        if path == ORDER_EXPORT:
-            name, = body['orderIdList']
-            tasks.append(name)
-            return f'下载任务【{name}】'
-        assert path == TASKS
-        return [dict(fileName=name, source='orderList', status='success', downloadUrl=name) for name in reversed(tasks)]
-
-    def download(name, read):
-        downloads.append(name)
-        return read(lambda: _sample_workbook([name]))
-
-    settings = Settings(_env_file=None, runtime_dir=tmp_path)
-    morning, noon = tmp_path / 'morning', tmp_path / 'noon'
-    morning.mkdir()
-    noon.mkdir()
-    with capture_tk_sample_orders(settings, (post, download), morning) as (early_ids, early):
-        assert early_ids == ['MORNING'] and downloads == []
-        with capture_tk_sample_orders(settings, (post, download), noon) as (later_ids, later):
-            assert later_ids == ['NOON'] and tasks == ['MORNING', 'NOON'] and downloads == []
-        assert downloads == ['NOON']
-    assert downloads == ['NOON', 'MORNING']
-    assert all(report[0]['status'] == 'complete' for report in (early, later))
-    assert Path(early[0]['file']).parent == morning and Path(later[0]['file']).parent == noon

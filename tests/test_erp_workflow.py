@@ -1,5 +1,4 @@
 """单进程编排验收；外部 ERP 仅在 HTTP 边界模拟。"""
-from contextlib import nullcontext
 import json
 from pathlib import Path
 import sqlite3
@@ -124,7 +123,7 @@ def test_fresh_collection_runs_download_clean_evaluate_and_archive(tmp_path, mon
         capture['groups'][0]['rows'][0]['fields']['部门'] = 'Tiktok一部'
         collected.update(capture)
         return capture
-    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext(([], [])))
+    monkeypatch.setattr(erp_workflow, 'read_tk_sample_list', lambda *a, **k: [])
     monkeypatch.setattr(erp_workflow, 'capture_morning', collect)
     monkeypatch.setattr(erp_workflow, 'ERP_DEPARTMENTS', ('Tiktok一部',))
     def company_fx(settings):

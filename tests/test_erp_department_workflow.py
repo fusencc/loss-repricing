@@ -1,5 +1,4 @@
 """Department scheduling regressions with isolated ERP responses."""
-from contextlib import nullcontext
 import json
 from pathlib import Path
 
@@ -99,15 +98,17 @@ def test_department_finance_batches_follow_sources_without_seller_priority(tmp_p
 def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monkeypatch):
     attempted = []
     sessions = []
+    sample_reads = []
 
     def collect(settings, *, web_session, **kwargs):
         assert 'department' not in kwargs
+        assert sample_reads == [web_session[0]]
         sessions.append(web_session)
         return {'capture_id': 'group', 'capture_complete': True, 'summary': {}, 'groups': []}
 
-    def collect_samples(settings, web_session, directory, **kwargs):
-        sessions.append(web_session)
-        return nullcontext(([], []))
+    def collect_samples(settings, post):
+        sample_reads.append(post)
+        return []
 
     def lookup(settings, capture, progress, session):
         sessions.append(session)
@@ -146,7 +147,7 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
     monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *a, **k: {})
     monkeypatch.setattr(erp_workflow, 'query_current_erp_fx', lambda *a: {'ref': 'test-fx'})
     monkeypatch.setattr(erp_workflow, 'capture_morning', collect)
-    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', collect_samples)
+    monkeypatch.setattr(erp_workflow, 'read_tk_sample_list', collect_samples)
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda runtime, result: result)
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, depts: (
         {d: {'department': d, 'capture_id': d, 'capture_complete': True, 'cleaning_status': 'saved'} for d in depts}, {}))
@@ -157,7 +158,7 @@ def test_workflow_continues_after_incomplete_or_failed_department(tmp_path, monk
         *(('lookup', d) for d in bulk.ERP_DEPARTMENTS),
         *((stage, d) for d in bulk.ERP_DEPARTMENTS if d != 'Tiktok五部' for stage in ('sales_start', 'sales_end')),
     ]
-    assert len(sessions) == 2 + len(bulk.ERP_DEPARTMENTS)
+    assert len(sessions) == 1 + len(bulk.ERP_DEPARTMENTS)
     assert [dept['status'] for dept in result['departments']] == ['blocked', 'failed', 'completed', 'completed']
     assert result['status'] == 'needs_attention'
     assert result['ready_prices'] == 2
@@ -173,7 +174,7 @@ def test_clean_index_failure_does_not_block_saved_capture(tmp_path, monkeypatch)
     monkeypatch.setattr(erp_workflow, 'query_current_erp_fx', lambda *a: {'ref': 'test-fx'})
     monkeypatch.setattr(erp_workflow, 'ERP_DEPARTMENTS', ('Tiktok一部',))
     monkeypatch.setattr(erp_workflow, 'capture_morning', lambda *args, **kwargs: {'groups': [], 'summary': {}})
-    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext(([], [])))
+    monkeypatch.setattr(erp_workflow, 'read_tk_sample_list', lambda *a, **k: [])
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda *args: {
         'tk_sample_order_ids': [], 'capture_id': 'already-saved', 'capture_complete': True, 'cleaning_status': 'failed', 'groups': [],
         'department': 'Tiktok一部',
@@ -246,17 +247,8 @@ def test_round_reuses_real_erp_and_sales_authentication_and_clock(tmp_path, monk
         if path.endswith('/login'):
             return httpx.Response(200, json={'code':200,'data':{'accessToken':'ERP-TEST'}})
         assert request.headers['authorization'] == 'ERP-TEST'
-        if path == '/sample.xlsx':
-            assert request.method == 'GET'
-            return httpx.Response(200, content=xlsx(['订单编号'], [['SAMPLE']]))
         assert request.method == 'POST'
         body = json.loads(request.content)
-        if path == bulk.ORDER_EXPORT:
-            assert body == {'orderIdList': ['SAMPLE']}
-            return httpx.Response(200, json={'code': 200, 'data': '下载任务【sample】'})
-        if path == bulk.TASKS:
-            return httpx.Response(200, json={'code': 200, 'data': [
-                {'fileName': 'sample', 'source': 'orderList', 'status': 'success', 'downloadUrl': '/sample.xlsx'}]})
         assert path == bulk.BLOCKED_LIST
         if body.get('sampleOrder') == '1':
             return httpx.Response(200, json={'code': 0, 'data': {'pages': 1, 'records': [{'orderid': 'SAMPLE'}]}})
@@ -285,21 +277,20 @@ def test_round_reuses_real_erp_and_sales_authentication_and_clock(tmp_path, monk
     key = VariantKey(platform='TikTok',shop_id='SHOP',site='PH',product_id='PRODUCT',
                      item_id='ITEM',sku='SKU',warehouse='WAREHOUSE')
 
-    def assert_sample_task_submitted():
-        assert [path for path, _ in erp_calls] == ['/newIp/system/login', bulk.BLOCKED_LIST, bulk.ORDER_EXPORT]
+    def assert_sample_list_read():
+        assert [path for path, _ in erp_calls] == ['/newIp/system/login', bulk.BLOCKED_LIST]
 
     def collect(settings, *, web_session, **kwargs):
-        assert_sample_task_submitted()
-        assert 'department' not in kwargs and kwargs['samples'] == ['SAMPLE']
+        assert_sample_list_read()
+        assert 'department' not in kwargs and 'samples' not in kwargs
         return {'capture_id': 'parent', 'capture_complete': True, 'summary': {},
-                'groups': [{'candidate_order_ids': ['ORDER'], 'excluded_candidate_order_ids': ['SAMPLE']}]}
+                'groups': [{'candidate_order_ids': ['ORDER'], 'excluded_candidate_order_ids': ['ZERO_AMOUNT']}]}
 
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, depts: ({
         d: {'capture_id': d, 'department': d, 'capture_complete': True, 'cleaning_status': 'saved',
             'groups': [{'candidate_order_ids': ['ORDER']}]} for d in depts}, {}))
 
     def collect_sales(settings, capture, *, headers, client, auth, **kwargs):
-        assert all(path != '/sample.xlsx' for path, _ in erp_calls)
         assert headers['acquisition_complete']
         assert capture_recent_price_changes(settings,[key],client=client,auth=auth)['acquisition_complete']
         platform = capture_platform_controls(settings,capture,
@@ -307,8 +298,8 @@ def test_round_reuses_real_erp_and_sales_authentication_and_clock(tmp_path, monk
         assert platform['issues'][0]['code'] == 'company_activity_state_conflicting_or_missing'
         return lambda: {'status':'completed','ready_prices':0}
 
-    monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *a, **k: assert_sample_task_submitted() or {})
-    monkeypatch.setattr(erp_workflow, 'query_current_erp_fx', lambda *a: assert_sample_task_submitted() or {'ref': 'test-fx'})
+    monkeypatch.setattr(erp_workflow, 'refresh_daily_fees', lambda *a, **k: assert_sample_list_read() or {})
+    monkeypatch.setattr(erp_workflow, 'query_current_erp_fx', lambda *a: assert_sample_list_read() or {'ref': 'test-fx'})
     monkeypatch.setattr(erp_workflow, 'capture_morning', collect)
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda runtime, result: result)
     monkeypatch.setattr(erp_workflow, 'capture_erp_details', lambda *a, **k: None)
@@ -319,11 +310,10 @@ def test_round_reuses_real_erp_and_sales_authentication_and_clock(tmp_path, monk
     result = erp_workflow.run_workflow(settings)
     assert result['status'] == 'completed'
     assert result['tk_sample_orders'] == 1
-    sample_export, = result['tk_sample_exports']
-    assert sample_export['status'] == 'complete' and Path(sample_export['file']).is_file()
+    assert result['tk_sample_list_count'] == 1 and 'tk_sample_exports' not in result
     assert [path for path, _ in erp_calls] == [
-        '/newIp/system/login', bulk.BLOCKED_LIST, bulk.ORDER_EXPORT,
-        *[bulk.BLOCKED_LIST for _ in bulk.ERP_DEPARTMENTS], bulk.TASKS, '/sample.xlsx',
+        '/newIp/system/login', bulk.BLOCKED_LIST,
+        *[bulk.BLOCKED_LIST for _ in bulk.ERP_DEPARTMENTS],
     ]
     assert [when for _, when in erp_calls] == [i * 16 for i in range(len(erp_calls))]
     assert len(sales_calls) == 16 and sum(path.endswith('/token') for path, _ in sales_calls) == 4

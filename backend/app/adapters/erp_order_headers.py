@@ -1,19 +1,14 @@
 """按明确订单号读取稳定店铺归属；不按商品提示列推测缺失订单的影响范围。"""
 from collections import defaultdict
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from datetime import datetime, timezone
-from io import BytesIO
 from json import JSONDecodeError
 from pathlib import Path
-import re
 from uuid import uuid4
-from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile
 import httpx
 from app.adapters.base import SourceUnavailable
-from openpyxl import load_workbook
-from app.adapters.erp_bulk_capture import BLOCKED_LIST, EXPORT_POLL_LIMIT, ORDER_EXPORT, TASKS, _session
-from app.adapters.erp_web import ErpResponseFormatError, error_evidence, retry_erp_read
+from app.adapters.erp_bulk_capture import BLOCKED_LIST, EXPORT_POLL_LIMIT, TASKS, _session
+from app.adapters.erp_web import ErpResponseFormatError, error_evidence
 from app.adapters.normalization import identity_text
 from app.services.erp_capture_store import write_verified
 
@@ -32,15 +27,7 @@ def candidate_order_request(capture):
     return sorted(requested), issues
 
 
-def _submit_sample_export(post, orders):
-    response = post(ORDER_EXPORT, {'orderIdList': orders})
-    match = re.search(r'下载任务【([^】]+)】', response or '')
-    if not match:
-        raise SourceUnavailable('ERP 未返回样品订单下载任务名')
-    return match[1]
-
-
-def _wait_sample_export(post, name):
+def wait_order_export(post, name):
     consecutive_failures = 0
     page, page_size = 1, 100
     for attempt in range(1, EXPORT_POLL_LIMIT + 1):
@@ -62,17 +49,7 @@ def _wait_sample_export(post, name):
             return None
         if task is None:
             page = page + 1 if len(tasks) == page_size else 1
-    raise SourceUnavailable('等待 ERP 样品订单下载超时')
-
-
-def _read_sample_workbook(get, archive):
-    def read():
-        archive['attempts'] += 1
-        content = get()
-        load_workbook(BytesIO(content), read_only=True).close()
-        return content
-
-    return retry_erp_read(read, retry_errors=(*_TRANSIENT_READ_ERRORS, BadZipFile, ParseError, EOFError, KeyError))
+    raise SourceUnavailable('等待 ERP 订单导出超时')
 
 
 def _sample_ids(settings, post):
@@ -97,7 +74,8 @@ class SampleListUnavailable(SourceUnavailable):
         super().__init__('ERP 返回空样品订单名单' if reason == 'empty' else 'ERP 样品订单名单读取失败')
 
 
-def _round_sample_ids(settings, post):
+def read_tk_sample_list(settings, post):
+    """读取每轮实时样品名单，用于确认 ERP 样品来源可用。"""
     try:
         ids = _sample_ids(settings, post)
     except Exception as error:
@@ -105,49 +83,6 @@ def _round_sample_ids(settings, post):
     if not ids:
         raise SampleListUnavailable('empty')
     return ids
-
-
-def _finish_sample_export(post, download, path, orders, archive):
-    # 只有 ERP 明确报告已绑定的任务失败，才重新提交该批。
-    for attempt in range(3):
-        if attempt:
-            archive['task_name'] = _submit_sample_export(post, orders)
-        task = _wait_sample_export(post, archive['task_name'])
-        if task is not None:
-            break
-    else:
-        raise SourceUnavailable('ERP 样品订单下载任务失败')
-    content = download(task['downloadUrl'], read=lambda get: _read_sample_workbook(get, archive))
-    staging = path.with_suffix('.part.xlsx')
-    staging.write_bytes(content)
-    staging.replace(path)
-    archive.update(status='complete', file=str(path))
-
-
-@contextmanager
-def capture_tk_sample_orders(settings, web_session, directory):
-    """每轮先查样品号并提交留档任务，其他数据采完后再下载本轮 Excel。"""
-    post, download = web_session
-    ids = _round_sample_ids(settings, post)
-    exports, pending = [], []
-    for offset in range(0, len(ids), 1000):
-        batch = ids[offset:offset + 1000]
-        path = directory / f'tk-sample-orders-{offset // 1000 + 1:03d}.xlsx'
-        archive = {'attempts': 0, 'order_count': len(batch)}
-        exports.append(archive)
-        try:
-            archive.update(task_name=_submit_sample_export(post, batch), status='submitted')
-            pending.append((path, batch, archive))
-        except Exception as error:
-            archive.update(status='failed', filter_source='erp_sample_list', **error_evidence(error))
-    try:
-        yield ids, exports
-    finally:
-        for path, batch, archive in pending:
-            try:
-                _finish_sample_export(post, download, path, batch, archive)
-            except Exception as error:
-                archive.update(status='failed', filter_source='erp_sample_list', **error_evidence(error))
 
 
 def capture_order_headers(settings, capture, *, client=None, web_session=None, batch_size=1000, progress=None):

@@ -62,7 +62,7 @@ def test_ready_department_dispatches_while_next_department_is_collecting(tmp_pat
     monkeypatch.setattr(erp_workflow, 'capture_morning', lambda *a, **k: {
         'groups': [], 'summary': {}, 'capture_id': 'offline-group', 'capture_complete': True,
     })
-    monkeypatch.setattr(erp_workflow, 'capture_tk_sample_orders', lambda *a, **k: nullcontext(([], [])))
+    monkeypatch.setattr(erp_workflow, 'read_tk_sample_list', lambda *a, **k: [])
     monkeypatch.setattr(erp_workflow, 'save_capture', lambda folder, capture: capture)
     monkeypatch.setattr(erp_workflow, 'department_captures', lambda parent, names: ({
         name: {'department': name, 'capture_id': name, 'capture_complete': True, 'cleaning_status': 'saved'}
