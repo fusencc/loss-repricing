@@ -48,12 +48,13 @@ def test_single_product_sources_feed_department_finance(tmp_path):
     assert [g['candidate_order_ids'] for g in raw['groups']] == [['B'], ['N', 'blank-amount']]
     assert [g['excluded_candidate_order_ids'] for g in raw['groups']] == [['sample'], ['free-loss']]
     assert raw['groups'][1]['rejected_rows'][0]['orderid'] == 'bad'
-    raw.update(capture_id='test-parent', tk_sample_order_ids=['sample', 'free-loss'])
+    raw['capture_id'] = 'test-parent'
     assert check_originals(raw)['failures'] == []
     assert find_order(raw, 'B')['groups'][0]['finance_batches'][0]['originals'] == raw['groups'][0]['files']
     views, unknown = department_captures(raw, ['Tiktok一部'])
     assert not unknown
     capture = dict(views['Tiktok一部'], capture_id='test-department')
+    assert set(capture['observed_sources']) == {'B', 'N', 'blank-amount'}
     report = prepare_pricing(capture).report
     assert all(s['finance_complete'] and s['preparation_complete'] for s in report['source_coverage'])
     assert all(issue['code'] != 'order_status_conflict' for issue in report['issues'])
@@ -73,7 +74,7 @@ def test_failed_export_preserves_other_source(tmp_path):
                           date(2026, 12, 2), tmp_path, (post, lambda url: workbook([('N', '-1.01')])))
     assert not raw['capture_complete']
     assert raw['not_read_groups'] == ['blocked_single']
-    raw.update(capture_id='parent', tk_sample_order_ids=[])
+    raw['capture_id'] = 'parent'
     scopes, _ = department_captures(raw, ['Tiktok一部'])
     preview = prepare_pricing(dict(scopes['Tiktok一部'], capture_id='department')).report
     assert preview['evaluation_complete_sources'] == ['loss_single']

@@ -52,39 +52,6 @@ def wait_order_export(post, name):
     raise SourceUnavailable('等待 ERP 订单导出超时')
 
 
-def _sample_ids(settings, post):
-    filters = {'ptid': settings.erp_capture_platform_id, 'blocs': settings.erp_capture_bloc,
-               'sampleOrder': '1', 'limit': 999}
-    samples = set()
-    page = 1
-    while True:
-        data = post(BLOCKED_LIST, dict(filters, page=page))
-        samples.update(row['orderid'] for row in data['records']
-                       if isinstance(row, dict) and isinstance(row.get('orderid'), str) and row['orderid'].strip())
-        if page >= data['pages']:
-            break
-        page += 1
-
-    return sorted(samples)
-
-
-class SampleListUnavailable(SourceUnavailable):
-    def __init__(self, reason):
-        self.reason = reason
-        super().__init__('ERP 返回空样品订单名单' if reason == 'empty' else 'ERP 样品订单名单读取失败')
-
-
-def read_tk_sample_list(settings, post):
-    """读取每轮实时样品名单，用于确认 ERP 样品来源可用。"""
-    try:
-        ids = _sample_ids(settings, post)
-    except Exception as error:
-        raise SampleListUnavailable('failed') from error
-    if not ids:
-        raise SampleListUnavailable('empty')
-    return ids
-
-
 def capture_order_headers(settings, capture, *, client=None, web_session=None, batch_size=1000, progress=None):
     if type(batch_size) is not int or not 1 <= batch_size <= 1000:
         raise ValueError('订单归属每批须为1至1000')

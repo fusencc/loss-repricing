@@ -47,7 +47,6 @@ def department_captures(parent, departments):
     names = {d.casefold(): d for d in departments}
     labels = defaultdict(set)
     sources = defaultdict(list)
-    sample_orders = set(parent['tk_sample_order_ids'])
     for group in parent['groups']:
         for order in chain(group['candidate_order_ids'], group.get('deduped_blocked_order_ids', ())):
             sources[order].append(group['source'])
@@ -58,8 +57,6 @@ def department_captures(parent, departments):
     assigned = defaultdict(set)
     unassigned = {}
     for order in sources:
-        if order in sample_orders:
-            continue
         values = labels[order]
         if not values:
             unassigned[order] = 'missing_order_finance'

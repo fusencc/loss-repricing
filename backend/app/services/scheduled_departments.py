@@ -9,7 +9,6 @@ from app.db import transaction
 from app.models import Batch, Job
 from app.observability import event
 from app.services.erp_workflow import run_workflow
-from app.services import operation_alerts
 from app.services.store import ERP_DEPARTMENT_RUN, department_batch_key
 
 
@@ -49,19 +48,6 @@ def run_daily_departments(service, job, day):
             if current.owner == job.owner:
                 current.payload = {**current.payload, **changes}
 
-    def collect_departments(ready):
-        result = run_workflow(config.model_copy(update={'live_submit_enabled': False}),
-                              on_department=ready, departments_to_collect=collect, business_date=day)
-        if result.get('sample_list_failure'):
-            try:
-                with transaction(service.factory) as session:
-                    operation_alerts.enqueue_sample_alert(session, day, result['sample_list_failure'], job.id)
-            except Exception as exc:
-                event('worker.notice_dispatch_failed', exception=exc, job_id=job.id)
-            raise SourceUnavailable('TK 样品订单名单不可用，本轮提价已阻断')
-        if group_capture_id := result.get('group_capture_id'):
-            checkpoint(group_capture_id=group_capture_id)
-
     def usable(scope):
         return scope['status'] != 'failed' and scope.get('fx_status') != 'unavailable'
 
@@ -74,9 +60,11 @@ def run_daily_departments(service, job, day):
                 pending[uploads.submit(execute, scope=dict(scope))] = scope['department']
 
         if collect:
-            collect_departments(ready)
+            result = run_workflow(config.model_copy(update={'live_submit_enabled': False}),
+                                  on_department=ready, departments_to_collect=collect, business_date=day)
+            if group_capture_id := result.get('group_capture_id'):
+                checkpoint(group_capture_id=group_capture_id)
             unavailable.extend(name for name in collect if name not in pending.values())
-        # 本轮若需新采集，样品名单阻断时也不续跑尚未提交的旧批次。
         pending.update((uploads.submit(execute, saved_id=batch_id), name) for name, batch_id in saved.items())
         for future in as_completed(pending):
             name = pending[future]

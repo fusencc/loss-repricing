@@ -123,7 +123,6 @@ def test_fresh_collection_runs_download_clean_evaluate_and_archive(tmp_path, mon
         capture['groups'][0]['rows'][0]['fields']['部门'] = 'Tiktok一部'
         collected.update(capture)
         return capture
-    monkeypatch.setattr(erp_workflow, 'read_tk_sample_list', lambda *a, **k: [])
     monkeypatch.setattr(erp_workflow, 'capture_morning', collect)
     monkeypatch.setattr(erp_workflow, 'ERP_DEPARTMENTS', ('Tiktok一部',))
     def company_fx(settings):

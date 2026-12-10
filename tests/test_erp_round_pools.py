@@ -52,7 +52,7 @@ def test_morning_filters_both_loss_groups_without_second_finance_observation(tmp
     assert session.batches == [['b4'], ['b3'], ['same-sku-4'], ['same-sku-3']]
     assert all(group['excluded_candidate_order_ids'] == ['sample'] for group in capture['groups'])
     assert capture['capture_complete'] and not check_originals(capture)['failures']
-    children, unknown = department_captures(dict(capture, capture_id='parent', tk_sample_order_ids=['sample']), [dept])
+    children, unknown = department_captures(dict(capture, capture_id='parent'), [dept])
     child = children[dept]
     assert not unknown
     assert child['observed_sources']['b4'] == ['blocked_allocatable', 'loss_pending']

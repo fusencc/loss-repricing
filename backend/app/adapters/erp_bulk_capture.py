@@ -208,25 +208,7 @@ def _session(settings, client=None):
                 observe = (lambda r: page_evidence(safe_page_excerpt(r))) if (
                     path == BLOCKED_LIST and page_evidence is not None) else None
                 return request('POST', WEB_BASE + path, json=body, headers=headers, observe=observe)
-            if path == BLOCKED_LIST and body.get('sampleOrder') == '1':
-                def read_sample_page():
-                    response = send()
-                    try:
-                        page = payload(response, expected)
-                        if not isinstance(page['records'], list) or type(page['pages']) is not int:
-                            raise ErpResponseFormatError('ERP样品名单分页结构无效')
-                        return page
-                    except (ValueError, KeyError, TypeError) as error:
-                        raise ErpResponseFormatError('ERP样品名单分页响应无法解析') from error
-
-                try:
-                    return retry_erp_read(read_sample_page, delays=BLOCKED_LIST_RETRY_DELAYS, wait=sleep,
-                                          retry_errors=(httpx.TimeoutException, ErpResponseFormatError))
-                except (httpx.TimeoutException, httpx.HTTPStatusError, ErpResponseFormatError) as error:
-                    if isinstance(error, httpx.HTTPStatusError) and error.response.status_code < 500:
-                        raise
-                    raise SourceUnavailable(f"ERP样品名单不完整：第{body['page']}页读取失败") from error
-            # 两类名单均为只读；异步导出创建只提交一次。
+            # 只读查询可重试，异步导出创建只提交一次。
             if path == BLOCKED_LIST:
                 r = retry_erp_read(send, delays=BLOCKED_LIST_RETRY_DELAYS, wait=sleep)
             else:

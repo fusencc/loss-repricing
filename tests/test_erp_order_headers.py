@@ -77,67 +77,6 @@ def test_header_failed_batch_only_skips_current_orders(tmp_path, failure):
         (['O2'], 'rate_limited' if failure == 'rate' else 'access_denied')]
 
 
-@pytest.mark.parametrize('last_status,expected_calls', [(200, 3), (503, 3), (403, 1)])
-def test_sample_retry_budget_is_per_page(tmp_path, monkeypatch, last_status, expected_calls):
-    from app.adapters.erp_bulk_capture import _session
-    from app.adapters.erp_order_headers import SampleListUnavailable, read_tk_sample_list
-
-    pages = []
-    monkeypatch.setattr('app.adapters.erp_bulk_capture.sleep', lambda delay: None)
-
-    def handler(request):
-        if request.url.path.endswith('/login'):
-            return httpx.Response(200, json={'code': 200, 'data': {'accessToken': 'test'}})
-        page = json.loads(request.content)['page']
-        pages.append(page)
-        if page == 2:
-            if last_status == 403:
-                return httpx.Response(403)
-            if pages.count(2) == 1:
-                raise httpx.ReadTimeout('timeout')
-            if pages.count(2) == 2:
-                return httpx.Response(200, content=b'invalid json')
-            if last_status == 503:
-                return httpx.Response(503)
-        return httpx.Response(200, json={'code': 0, 'data': {'records': [], 'pages': 2}})
-
-    settings = Settings(_env_file=None, runtime_dir=tmp_path, erp_username='U', erp_password='P')
-    with httpx.Client(transport=httpx.MockTransport(handler)) as client, _session(settings, client) as session:
-        with pytest.raises(SampleListUnavailable) as failure:
-            read_tk_sample_list(settings, session[0])
-    assert failure.value.reason == ('empty' if last_status == 200 else 'failed')
-    assert pages == [1] + [2] * expected_calls
-
-
-def test_sample_list_refreshes_each_run_and_never_uses_legacy_history(tmp_path):
-    from hashlib import sha256
-    import sqlite3
-    from unittest.mock import Mock
-    from app.adapters.erp_order_headers import SampleListUnavailable, read_tk_sample_list
-
-    def page(*orders, pages=1):
-        return {'pages': pages, 'records': [{'orderid': order} for order in orders]}
-
-    settings = Settings(_env_file=None, runtime_dir=tmp_path)
-    scope = [settings.environment, settings.adapter_mode, settings.erp_capture_bloc, settings.erp_capture_platform_id]
-    legacy = tmp_path / 'tk-samples' / sha256(json.dumps(scope).encode()).hexdigest() / 'daily.sqlite3'
-    legacy.parent.mkdir(parents=True)
-    with sqlite3.connect(legacy) as db:
-        db.execute('CREATE TABLE samples (day TEXT PRIMARY KEY, ids TEXT NOT NULL, reason TEXT)')
-        db.execute('INSERT INTO samples(day, ids) VALUES (?, ?)', ('2026-11-25', '["OLD"]'))
-    previous = legacy.read_bytes()
-    post = Mock(side_effect=[page('FRESH'), page(), page('PARTIAL', pages=2), OSError(), page('RECOVERED')])
-
-    assert read_tk_sample_list(settings, post) == ['FRESH']
-    for reason in ('empty', 'failed'):
-        with pytest.raises(SampleListUnavailable) as failure:
-            read_tk_sample_list(settings, post)
-        assert failure.value.reason == reason
-    assert read_tk_sample_list(settings, post) == ['RECOVERED']
-    assert post.call_count == 5
-    assert legacy.read_bytes() == previous
-
-
 def test_order_export_finds_its_task_after_newer_finance_exports(monkeypatch):
     from app.adapters import erp_order_headers as headers
 

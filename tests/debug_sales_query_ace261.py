@@ -51,7 +51,6 @@ def test_department_queue(tmp_path, monkeypatch):
     monkeypatch.setattr(workflow, '_capture_erp_fx', lambda *a: None)
     monkeypatch.setattr(workflow, '_session', lambda *a: nullcontext((None, None)))
     monkeypatch.setattr(workflow, 'capture_morning', lambda *a, **kw: {'groups': [], 'summary': {}, 'capture_complete': True})
-    monkeypatch.setattr(workflow, 'read_tk_sample_list', lambda *a, **k: [])
     monkeypatch.setattr(workflow, 'save_capture', lambda _, data: {'capture_id': 'synthetic', **data})
     monkeypatch.setattr(workflow, 'department_captures', lambda *_: ({d: {'department': d, 'capture_complete': True,
         'cleaning_status': 'saved'} for d in departments}, {}))
