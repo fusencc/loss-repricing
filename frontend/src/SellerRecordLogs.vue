@@ -73,7 +73,7 @@ watchPostEffect(onCleanup => {
               label="店铺" :show-icon="false" inline /><span> / {{ item.key.site }}</span></p>
             <!-- key.item_id 是规范身份中的具体商品 ID；不拿产品 ID 或主 SKU 补齐，缺失只影响展示。 -->
             <p><RecordIdCopy v-if="item.key.item_id" :value="item.key.item_id" label="商品ID" prefix="商品ID：" :show-icon="false" /><template v-else>商品ID：—</template></p>
-            <p v-if="item.repeatCount">所选日期内成功提价 {{ item.repeatCount }} 次</p>
+            <p v-if="item.repeatCount && item.repeatCount !== item.historical_success_count">所选日期内成功提价 {{ item.repeatCount }} 次</p>
             <p><RecordIdCopy v-if="item.key.product_id" :value="item.key.product_id" label="产品ID" prefix="产品ID：" :show-icon="false" /><template v-else>产品ID：—</template></p>
           </div>
         </header>
@@ -116,13 +116,16 @@ watchPostEffect(onCleanup => {
 
         <!-- 执行状态独立占最右列，不与上传价堆叠；请求金额不等同于受理或实际生效。 -->
         <div class="records-log-state" aria-label="执行状态">
-          <span class="records-status" :class="recordTone(recordStatusLabel(item))"><i></i>{{ recordStatusLabel(item) }}</span>
+          <div class="records-log-state-heading">
+            <span class="records-status" :class="recordTone(recordStatusLabel(item))"><i></i>{{ recordStatusLabel(item) }}</span>
+            <span v-if="item.historical_success_count != null" class="records-log-history-count">历史提价 {{ item.historical_success_count }} 次</span>
+          </div>
           <p class="records-log-reason">{{ recordStateReason(item) }}</p>
         </div>
         <SkuPriceReferenceView :reference="item.decision?.sku_price_reference" :price-limit="item.decision?.price_limit" />
       </article>
       <p v-if="!visibleItems.length && !loadingMore && !readError" class="records-log-empty" role="status">
-        {{ (total ?? items.length) ? '当前筛选没有匹配的日志，可换状态或清空关键词。' : emptyMessage }}
+        {{ (total ?? items.length) ? '当前筛选没有匹配的日志，可更换筛选日期。' : emptyMessage }}
       </p>
       <div v-if="items.length" ref="listEnd" class="records-log-pagination">
         <span>已显示 {{ items.length }} / {{ matchedTotal ?? items.length }} 条</span>

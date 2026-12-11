@@ -64,6 +64,16 @@ const renderItems = (items, emptyMessage = '当天无记录。') => renderToStri
   .provide(ID_INJECTION_KEY, { prefix: 0, current: 0 }))
 const render = row => renderItems([row])
 
+test('historical counts sit next to a non-interactive state and do not replace the selected-date count', async () => {
+  const row = { ...item(), status: '不调价', reason: '近期已有调价', historical_success_count: 4, repeatCount: 2 }
+  const html = await render(row)
+  assert.match(html, /<div class="records-log-state-heading"><span class="neutral records-status"><i><\/i>不调价<\/span><span class="records-log-history-count">历史提价 4 次<\/span><\/div><p class="records-log-reason">近期已有调价/)
+  assert.match(html, /所选日期内成功提价 2 次/)
+  assert.doesNotMatch(await render({ ...row, repeatCount: 4 }), /所选日期内成功提价/)
+  assert.match(await render({ ...row, historical_success_count: 0, repeatCount: undefined }), /历史提价 0 次/)
+  assert.doesNotMatch(await render({ ...row, historical_success_count: null }), /records-log-history-count/)
+})
+
 test('upload price label follows the saved upload column and falls back for old records', async () => {
   for (const [column, label] of [
     ['税前价格', '上传税前价'],
@@ -157,7 +167,7 @@ test('upload is a peer price field and all execution statuses occupy a separate 
     if (status === '已核验') row.execution.state = 'verified'
     const original = structuredClone(row)
     const html = await render(row)
-    assert.match(html, new RegExp(`<div class="records-stage-field" data-field="uploaded-price"><dt>系统上传价</dt><dd><strong>18\\.24 PHP</strong></dd></div><div class="records-stage-field" data-field="updated-time"><dt>最近更新</dt><dd class="records-log-time"><span>—</span></dd></div></dl>(?:<!--.*?-->)*<div class="records-log-state" aria-label="执行状态"><span class="${tone} records-status"><i></i>${label}</span><p class="records-log-reason">${status === '已核验' ? '提价上传完成' : status === '不调价' ? '原因未记录' : status === '待核验' ? '改价结果待确认，请到店铺后台查看，勿重复改价' : '暂未查明原因，请把商品 ID 发给技术'}</p></div>`))
+    assert.match(html, new RegExp(`<div class="records-stage-field" data-field="uploaded-price"><dt>系统上传价</dt><dd><strong>18\\.24 PHP</strong></dd></div><div class="records-stage-field" data-field="updated-time"><dt>最近更新</dt><dd class="records-log-time"><span>—</span></dd></div></dl>(?:<!--.*?-->)*<div class="records-log-state" aria-label="执行状态"><div class="records-log-state-heading"><span class="${tone} records-status"><i></i>${label}</span>(?:<!--.*?-->)*</div><p class="records-log-reason">${status === '已核验' ? '提价上传完成' : status === '不调价' ? '原因未记录' : status === '待核验' ? '改价结果待确认，请到店铺后台查看，勿重复改价' : '暂未查明原因，请把商品 ID 发给技术'}</p></div>`))
     assert.equal((html.match(/class="records-log-state"/g) ?? []).length, 1)
     assert.doesNotMatch(html, /<dl[^>]*>(?:(?!<\/dl>).)*records-log-state/s)
     assert.doesNotMatch(html, /<header class="records-log-heading">(?:(?!<\/header>).)*records-log-state/s)

@@ -21,6 +21,8 @@ export interface RecordStages {
   rows: RecordStage[]
 }
 export interface RecordItem {
+  // 后端按可见历史和稳定商品身份统计；身份不完整时为 null。
+  historical_success_count?: number | null
   repeatCount?: number
   process?: { id: string; updated_at: string; stage: string; reason: string }[]
   id: string; batch_id: string; key: Record<string, string>

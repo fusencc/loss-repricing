@@ -56,8 +56,9 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 }
 .ios-login-brand { display: flex; flex-direction: column; align-items: center; text-align: center; }
 .ios-login-logo {
-  width: 58px; height: 58px; border-radius: 16px; object-fit: cover; margin-bottom: 16px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, .35), 0 0 0 1px rgba(255, 255, 255, .12);
+  width: 58px; height: 58px; object-fit: contain; margin-bottom: 16px;
+  filter: drop-shadow(0 5px 8px rgba(0, 0, 0, .24));
+  animation: iosLoginLogoIn .64s cubic-bezier(.22, 1, .36, 1) .12s both;
 }
 .ios-login-brand h1 { font-size: 24px; font-weight: 700; letter-spacing: -.02em; color: #f2f5fb; }
 .ios-login-sub { margin-top: 6px; font-size: 13px; color: #9aa6bc; }
@@ -114,13 +115,19 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   from { opacity: 0; transform: translateY(16px) scale(.97); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
+@keyframes iosLoginLogoIn {
+  from { opacity: 0; transform: translateY(9px) scale(.8); }
+  60% { opacity: 1; transform: translateY(-2px) scale(1.06); }
+  82% { transform: translateY(1px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
 @keyframes iosOrbFloat {
   from { transform: translate(0, 0) scale(1); }
   to { transform: translate(22px, -18px) scale(1.08); }
 }
 @keyframes iosSpin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
-  .ios-login-orb, .ios-login-card, .ios-login-spinner { animation: none; }
+  .ios-login-orb, .ios-login-card, .ios-login-logo, .ios-login-spinner { animation: none; }
 }
 .startup { position: relative; z-index: 1; color: #a9b6cc; font-size: 14px; }
 

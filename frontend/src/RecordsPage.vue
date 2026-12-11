@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Download, Search, Sunny, Moon } from '@element-plus/icons-vue'
+import { Download, Monitor, Moon, Search, Sunny } from '@element-plus/icons-vue'
 import { ElDatePicker } from 'element-plus'
 import { api, timeLabel, type Principal } from './api'
 import { connectRecords } from './records-live'
@@ -20,12 +20,22 @@ const emit = defineEmits<{ logout: [] }>()
 const roleLabel = computed(() => ({ admin: '管理员', manager: '主管', sales: '销售员' }[props.principal?.role || 'sales']))
 const themeKey = 'loss-repricing:records-theme'
 let savedTheme: string | null = null
-try { savedTheme = window.localStorage.getItem(themeKey) } catch { /* 存储不可用时使用默认深色。 */ }
-const theme = ref<'dark' | 'light'>(savedTheme === 'light' ? 'light' : 'dark')
+try { savedTheme = window.localStorage.getItem(themeKey) } catch { /* 存储不可用时跟随系统。 */ }
+const themePreference = ref<'system' | 'light' | 'dark'>(savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'system')
+const systemThemeQuery = window.matchMedia?.('(prefers-color-scheme: dark)')
+const systemDark = ref(systemThemeQuery?.matches ?? true)
+const theme = computed(() => themePreference.value === 'system' ? (systemDark.value ? 'dark' : 'light') : themePreference.value)
 const themeClass = computed(() => `theme-${theme.value}`)
+function updateSystemTheme(event: MediaQueryListEvent) {
+  systemDark.value = event.matches
+}
+const themeLabels = { system: '跟随系统', light: '浅色', dark: '深色' } as const
+const nextTheme = computed(() => ({ system: 'light', light: 'dark', dark: 'system' } as const)[themePreference.value])
+const themeButtonLabel = computed(() => `外观：${themeLabels[themePreference.value]}，点击切换到${themeLabels[nextTheme.value]}`)
 function toggleTheme() {
-  theme.value = theme.value === 'dark' ? 'light' : 'dark'
-  try { window.localStorage.setItem(themeKey, theme.value) } catch { /* 忽略 */ }
+  const preference = nextTheme.value
+  themePreference.value = preference
+  try { window.localStorage.setItem(themeKey, preference) } catch { /* 存储不可用时仍可切换。 */ }
 }
 const departmentPreferenceKey = 'loss-repricing:records-department'
 const requestedDepartment = new URLSearchParams(window.location.search).get('department')
@@ -293,10 +303,10 @@ function filterDetails(status: RecordStatusFilter, keyword: string) {
   detailStatus.value = status
   detailKeyword.value = keyword
 }
-watch([dialogOpen, selectedSeller, logRange, detailStatus, detailKeyword], (values, previous) => {
-  const scopeChanged = values.slice(0, 3).some((value, index) => value !== previous[index])
-  if (scopeChanged && dialogOpen.value && selectedSeller.value) sellerPages(selectedSeller.value, logRange.value).onOpen()
-  if (scopeChanged && (detailStatus.value !== '全部' || detailKeyword.value)) {
+watch([dialogOpen, selectedSeller, logRange, detailStatus, detailKeyword], ([open, seller, range], [wasOpen, previousSeller, previousRange]) => {
+  const dialogOrSellerChanged = open !== wasOpen || seller !== previousSeller
+  if ((dialogOrSellerChanged || range !== previousRange) && open && seller) sellerPages(seller, range).onOpen()
+  if (dialogOrSellerChanged && (detailStatus.value !== '全部' || detailKeyword.value)) {
     detailStatus.value = '全部'
     detailKeyword.value = ''
     return
@@ -336,11 +346,15 @@ function restoreFocus() {
 }
 
 onMounted(() => {
+  if (systemThemeQuery?.addEventListener) systemThemeQuery.addEventListener('change', updateSystemTheme)
+  else systemThemeQuery?.addListener(updateSystemTheme)
   startLive()
   dayTimer = setInterval(updateToday, 30_000)
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 onUnmounted(() => {
+  if (systemThemeQuery?.removeEventListener) systemThemeQuery.removeEventListener('change', updateSystemTheme)
+  else systemThemeQuery?.removeListener(updateSystemTheme)
   stopLive()
   clearInterval(dayTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -360,10 +374,15 @@ onUnmounted(() => {
           <nav class="records-departments" aria-label="切换部门"><button v-for="entry in departments" :key="entry.id" type="button" :aria-pressed="department === entry.id" :class="{ active: department === entry.id }" aria-controls="records-list" @click="changeDepartment(entry.id)">{{ entry.name }}</button></nav>
           <div v-if="principal" class="records-account">
             <span class="records-account-name">{{ principal.display_name || principal.username }} · {{ roleLabel }}</span>
-            <a v-if="principal.role === 'admin' && !readOnly" href="#overview" class="records-account-action">工作台</a>
             <button type="button" class="records-account-action" @click="emit('logout')">退出</button>
           </div>
-          <button type="button" class="records-theme-toggle" :aria-label="theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'" :title="theme === 'dark' ? '浅色模式' : '深色模式'" @click="toggleTheme"><Transition name="records-theme-icon" mode="out-in"><Sunny v-if="theme === 'dark'" key="sun" aria-hidden="true" /><Moon v-else key="moon" aria-hidden="true" /></Transition></button>
+          <button type="button" class="records-theme-toggle" :aria-label="themeButtonLabel" :title="themeButtonLabel" @click="toggleTheme">
+            <Transition name="records-theme-icon" mode="out-in">
+              <Monitor v-if="themePreference === 'system'" key="monitor" aria-hidden="true" />
+              <Sunny v-else-if="themePreference === 'dark'" key="sun" aria-hidden="true" />
+              <Moon v-else key="moon" aria-hidden="true" />
+            </Transition>
+          </button>
         </div>
       </header>
 
@@ -371,8 +390,7 @@ onUnmounted(() => {
         <div>
           <strong>{{ departmentName }}</strong>
           <span v-if="data">今日 {{ sellerCount }} 位销售员，共 {{ data.today_total }} 条记录<span v-if="data.unassigned_today">，含待分配记录</span></span>
-          <span v-if="refreshing" class="records-refreshing records-loading-status" role="status"><span class="records-loading-ring" aria-hidden="true"></span>更新中…</span>
-          <span v-if="data?.updated_at" class="records-refreshing">最近记录更新 {{ timeLabel(data.updated_at) }}</span>
+          <span v-if="refreshing" class="records-refreshing records-loading-status" role="status"><span class="records-loading-ring" aria-hidden="true"></span><span class="records-sr">更新中…</span></span>
         </div>
         <div v-if="data" class="records-counts"><span v-for="state in states" :key="state"><i :class="recordTone(state)"></i>{{ state === '不调价' ? '不调价' : state }} <b>{{ counts[state] }}</b></span></div>
       </div>
@@ -397,14 +415,14 @@ onUnmounted(() => {
         </div>
         <table v-else class="records-table motion-reveal">
           <caption class="records-sr">{{ departmentName }}全部销售员提价记录，点击姓名查看本人详细日志</caption>
-          <thead><tr><th scope="col">销售员 / 全部记录</th><th scope="col">最近已提价商品 / SKU</th><th scope="col">店铺 / 站点</th><th scope="col" title="算价选中的订单修正一次毛利，按原币展示">修正一次毛利</th><th scope="col">最近营销价变动</th><th scope="col">上传价</th><th scope="col">今日处理状态</th><th scope="col">最近更新</th></tr></thead>
+          <thead><tr><th scope="col">名字</th><th scope="col">最近已提价商品 / SKU</th><th scope="col">店铺 / 站点</th><th scope="col" title="算价选中的订单修正一次毛利，按原币展示">修正一次毛利</th><th scope="col">最近营销价变动</th><th scope="col">上传价</th><th scope="col">今日处理状态</th><th scope="col">最近更新</th></tr></thead>
           <tbody><tr v-for="(group, index) in visibleGroups" :key="group.id" class="records-person-row" :style="{ '--i': index }" :data-seller="group.id" @click="openSeller(group, $event)">
-            <td class="records-person-cell"><button class="records-person-button" :aria-label="`查看${group.name}的全部${group.total}条提价日志`" aria-haspopup="dialog" @pointerenter="$event.pointerType === 'mouse' && !dialogOpen && prefetchSeller(group)" @focus="!restoringFocus && !dialogOpen && prefetchSeller(group)" @click.stop="openSeller(group, $event)"><span class="records-avatar" :class="`tone-${index % 4}`" aria-hidden="true">{{ group.assigned ? group.name.slice(-1) : '?' }}</span><span><strong>{{ group.name }}</strong><small>共计{{ group.total }}条</small></span></button></td>
+            <td class="records-person-cell"><button class="records-person-button" :aria-label="`查看${group.name}的全部${group.total}条提价日志`" aria-haspopup="dialog" @pointerenter="$event.pointerType === 'mouse' && !dialogOpen && prefetchSeller(group)" @focus="!restoringFocus && !dialogOpen && prefetchSeller(group)" @click.stop="openSeller(group, $event)"><span class="records-person-number" aria-hidden="true">{{ index + 1 }}</span><span><strong>{{ group.name }}</strong><small>共计{{ group.total }}条</small></span></button></td>
             <template v-if="group.latestPriced">
               <td class="records-product-cell"><strong>{{ group.latestPriced.key.sku || 'SKU 未记录' }}</strong><small>商品 {{ group.latestPriced.key.product_id || group.latestPriced.key.item_id || '未记录' }}</small></td>
               <td class="records-shop-cell"><strong>{{ group.latestPriced.shop_name || group.latestPriced.key.shop_id || '店铺未记录' }}</strong><small>{{ group.latestPriced.key.site }} / {{ group.latestPriced.key.platform }}</small></td>
               <td class="records-margin-cell"><span class="records-mobile-label">修正一次毛利</span><strong>{{ formatDecimal(group.latestPriced.first_margin?.amount ?? '未记录') }}</strong><small v-if="group.latestPriced.first_margin">{{ group.latestPriced.first_margin.currency }}</small></td>
-              <td class="records-price-cell"><span class="records-mobile-label">最近营销价变动</span><div class="records-price-change"><span>{{ formatDecimal(group.latestPriced.decision?.current_actual ?? '未记录') }}</span><i aria-hidden="true">→</i><strong>{{ formatDecimal(group.latestPriced.execution?.actual_price ?? group.latestPriced.decision?.target_actual ?? '未记录') }}</strong></div><small>{{ group.latestPriced.execution?.actual_price == null ? '目标 · ' : '' }}{{ group.latestPriced.decision?.trace.station_currency || '币种未记录' }}</small></td>
+              <td class="records-price-cell"><span class="records-mobile-label">最近营销价变动</span><div class="records-price-change"><span>{{ formatDecimal(group.latestPriced.decision?.current_actual ?? '未记录') }}</span><i aria-hidden="true">→</i><strong>{{ formatDecimal(group.latestPriced.execution?.actual_price ?? group.latestPriced.decision?.target_actual ?? '未记录') }}</strong></div><small>{{ group.latestPriced.decision?.trace.station_currency || '币种未记录' }}</small></td>
               <!-- 上传价只取本条记录的提交金额，不用建议价或回读价替代。 -->
               <td class="records-upload-cell"><span class="records-mobile-label">上传价</span><strong>{{ formatDecimal(group.latestPriced.execution?.uploaded_price ?? '未记录') }}</strong><small v-if="group.latestPriced.execution?.uploaded_price != null">{{ group.latestPriced.decision?.trace.station_currency || '币种未记录' }}</small></td>
             </template>
@@ -417,7 +435,8 @@ onUnmounted(() => {
     </main>
 
     <el-dialog v-model="dialogOpen" class="records-dialog" :class="themeClass" :modal-class="`records-overlay ${themeClass}`" :title="logTitle" width="min(1120px, calc(100vw - 32px))" align-center append-to-body @closed="restoreFocus">
-      <template #header="{ titleId, titleClass }">
+      <template #header="{ close, titleId, titleClass }">
+        <button type="button" class="records-log-close-handle" aria-label="关闭销售员提价日志" @click="close"></button>
         <div class="records-log-title">
           <h2 :id="titleId" :class="titleClass">{{ logTitle }}</h2>
           <div v-if="activeSeller" class="records-log-actions" role="group" aria-label="按北京时间的批次业务日期筛选和下载">

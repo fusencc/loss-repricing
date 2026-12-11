@@ -12,12 +12,14 @@ logger = logging.getLogger(__name__)
 from decimal import Decimal, InvalidOperation
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from sqlalchemy import select
+from sqlalchemy import or_, select, tuple_
 from app.models import Batch, Item, Execution, Ownership, Setting, UserAccount
 from app.services.coordination import ownership_scopes
 from app.services.decimal_display import format_decimal
 
-KEY_FIELDS = ('platform', 'shop_id', 'site', 'product_id', 'item_id', 'sku', 'warehouse')
+HISTORY_KEY_FIELDS = ('platform', 'shop_id', 'site', 'product_id', 'item_id')
+KEY_FIELDS = (*HISTORY_KEY_FIELDS, 'sku', 'warehouse')
+HISTORY_TARGET_CHUNK = 150
 SALES_ALIASES_SETTING_KEY = 'sales_erp_aliases'
 
 
@@ -124,16 +126,22 @@ def record_department(item, batch):
     return 'Tiktok' + name[6:] if name and name[:6].lower() == 'tiktok' else name
 
 
-def record_seller(item, batch, ownerships, names):
+def record_erp_owner(item, batch):
     department = (item.decision or {}).get('trace', {}).get('erp_department') or {}
     if batch.mode == 'live' and batch.run_key.startswith('erp-department:') and department:
         seller = display_text(department.get('salesperson'))
         return {'id': f'erp:{seller}', 'name': seller} if seller else {'id': None, 'name': '待分配'}
     # 名单批次保存了本次经校验的 ERP 销售员。普通提价和库存补算按同一个名字归档。
-    source = roster_record_source(batch)
-    roster_seller = display_text(source.get('erp_roster_salesperson'))
+    roster_seller = display_text(roster_record_source(batch).get('erp_roster_salesperson'))
     if roster_seller:
         return {'id': f'erp:{roster_seller}', 'name': roster_seller}
+    return None
+
+
+def record_seller(item, batch, ownerships, names):
+    erp_owner = record_erp_owner(item, batch)
+    if erp_owner is not None:
+        return erp_owner
     # 与现有权限规则共用 scope 顺序：目标级优先，其次店铺/站点；这里只展示，不改变授权。
     owner = next((ownerships[s] for s in ownership_scopes(item.key) if s in ownerships), None)
     if owner is None:
@@ -143,24 +151,34 @@ def record_seller(item, batch, ownerships, names):
 
 
 def visible_record_owner(actor, item, batch, ownerships, names, active_ids, sales_user_ids, *, allowed_erp_names=None):
+    erp_owner = record_erp_owner(item, batch)
+    erp_seller = erp_owner['name'] if erp_owner and erp_owner['id'] else None
+    return visible_saved_record_owner(
+        actor, item.key, erp_seller, ownerships, names, active_ids, sales_user_ids,
+        allowed_erp_names=allowed_erp_names,
+    )
+
+
+def visible_saved_record_owner(actor, item_key, erp_seller, ownerships, names, active_ids, sales_user_ids,
+                               *, allowed_erp_names=None):
     # 已明确分配的商品优先；历史 ERP 记录按显式姓名/别名（及可选 ID 映射）匹配，不截断后缀模糊匹配。
-    assignment = next((ownerships[key] for key in ownership_scopes(item.key) if key in ownerships), None)
+    assignment = next((ownerships[key] for key in ownership_scopes(item_key) if key in ownerships), None)
     if assignment:
         if assignment.owner_id != 'admin' and assignment.owner_id not in active_ids:
             return None
         if assignment.owner_id == actor.id or (actor.role == 'manager' and assignment.supervisor_id == actor.id):
             return {'id': assignment.owner_id, 'name': names.get(assignment.owner_id, '管理员')}
         return None
-    owner = record_seller(item, batch, ownerships, names)
-    if (owner['id'] or '').startswith('erp:'):
-        erp_name = owner['id'][4:].strip()
-        allowed = allowed_erp_names if allowed_erp_names is not None else actor_erp_names(actor)
-        if erp_name and erp_name in allowed:
-            return owner
-        external_id = (sales_user_ids or {}).get(owner['name'])
-        if external_id and actor.username == 'sales-sso:' + external_id:
-            return owner
-    return None
+    if not erp_seller:
+        return None
+    erp_name = erp_seller.strip()
+    allowed = allowed_erp_names if allowed_erp_names is not None else actor_erp_names(actor)
+    ids = sales_user_ids or {}
+    external_id = ids.get(erp_seller) or ids.get(erp_name)
+    # 显式账号映射优先，避免同名 SSO 账号凭显示名读到别人的历史。
+    matches = (actor.username == 'sales-sso:' + external_id
+               if external_id and actor.username.startswith('sales-sso:') else erp_name in allowed)
+    return {'id': f'erp:{erp_seller}', 'name': erp_seller} if matches else None
 
 
 # 展示名按用户口径：② 补亏损、③ 利润校验。③ 相对②的增加额即在线利润校正额，单列展示。
@@ -424,6 +442,54 @@ def combine_pricing_process(items):
     return [i for i in items if i['id'] not in hidden]
 
 
+def record_status_for_display(status, state=None, submit_status=None, row_status=None):
+    if state in {'failed', 'unknown', 'submitting'} or row_status == 'rejected' or submit_status == 'rejected':
+        return '待处理'
+    if status == '已提价' or state in {'accepted', 'uploaded', 'verified'} or submit_status == 'accepted':
+        return '已提价'
+    return '不调价' if status == '不调价' else '待处理'
+
+
+def display_status(record):
+    return record_status_for_display(record['status'], **(record.get('execution') or {}))
+
+
+def history_item_identity(key):
+    # 与执行保护使用的稳定目标身份一致；不把缺少身份字段的记录归到同一组。
+    identity = tuple(key.get(field) for field in HISTORY_KEY_FIELDS)
+    return identity if all(display_text(value) is not None for value in identity) else None
+
+
+def _saved_repricing_counts(session, page, batch_scope, is_visible):
+    """仅查当前页目标的历史状态和授权字段，不回读完整历史日志。"""
+    targets = sorted({identity for record in page if (identity := history_item_identity(record['key']))})
+    counts = Counter()
+    if not targets:
+        return counts
+    submit_status = Execution.response['status'].as_string()
+    row_status = Execution.evidence['row_status'].as_string()
+    identity = tuple_(*(Item.key[field].as_string() for field in HISTORY_KEY_FIELDS))
+    query = (select(Item.key, Item.status, Execution.state,
+                    submit_status.label('submit_status'), row_status.label('row_status'))
+             .join(Batch, Item.batch_id == Batch.id)
+             .outerjoin(Execution, Execution.item_id == Item.id)
+             .where(*batch_scope, or_(Item.status == '已提价',
+                 Execution.state.in_(('accepted', 'uploaded', 'verified')), submit_status == 'accepted')))
+    if is_visible is not None:
+        query = query.add_columns(Batch.mode, Batch.run_key,
+            Batch.snapshot['source_versions'].label('history_source_versions'),
+            Item.decision['trace']['erp_department'].label('history_erp_department'))
+    for i in range(0, len(targets), HISTORY_TARGET_CHUNK):
+        chunk = targets[i:i + HISTORY_TARGET_CHUNK]
+        for row in session.execute(query.where(identity.in_(chunk))).yield_per(500):
+            if record_status_for_display(row.status, row.state, row.submit_status, row.row_status) != '已提价':
+                continue
+            target = history_item_identity(row.key)
+            if target is not None and (is_visible is None or is_visible(row)):
+                counts[target] += 1
+    return counts
+
+
 def department_records(session, department=None, *, mode=None, runtime_dir=None,
                        view='detail', seller=None, start=None, end=None, bindings=(),
                        limit=None, offset=0, keyword='', status=None, actor=None,
@@ -568,13 +634,7 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
                 'row_status': row.row_status} if execution else None}
     merged = combine_pricing_process([lightweight[ident] for ident, _, _ in selected_rows if ident in lightweight])
     today = datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
-    def display_status(record):
-        execution = record.get('execution') or {}
-        if execution.get('state') in {'failed', 'unknown', 'submitting'} or execution.get('row_status') == 'rejected' or execution.get('submit_status') == 'rejected':
-            return '待处理'
-        if record['status'] == '已提价' or execution.get('state') in {'accepted', 'uploaded', 'verified'} or execution.get('submit_status') == 'accepted':
-            return '已提价'
-        return '不调价' if record['status'] == '不调价' else '待处理'
+    history_counts = Counter()
     if view in {'summary', 'directory'}:
         sellers = {}
         for record in merged:
@@ -603,6 +663,15 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
         matched_total = len(matched)
         page = matched[offset:offset + limit] if limit is not None else matched
         wanted = {r['id'] for r in page}
+        if view == 'seller':
+            def history_visible(row):
+                batch = SimpleNamespace(mode=row.mode, run_key=row.run_key,
+                    snapshot={'source_versions': row.history_source_versions})
+                item = SimpleNamespace(key=row.key, decision={'trace': {'erp_department': row.history_erp_department}})
+                return visible_record_owner(actor, item, batch, ownerships, names, active_ids, sales_user_ids,
+                                            allowed_erp_names=allowed_erp_names) is not None
+
+            history_counts = _saved_repricing_counts(session, page, batch_scope, history_visible if restricted else None)
     selected_rows = [row for row in selected_rows if row[0] in wanted]
     details = {}
     for chunk_start in range(0, len(selected_rows), 500):
@@ -640,6 +709,9 @@ def department_records(session, department=None, *, mode=None, runtime_dir=None,
     for item, batch, dept in chosen:
         execution = executions.get(item.id)
         record = public_record(item, batch, execution, dept, lightweight[item.id]['seller'])
+        if view == 'seller':
+            target = history_item_identity(record['key'])
+            record['historical_success_count'] = history_counts[target] if target is not None else None
         if lightweight[item.id].get('process'):
             record['process'] = lightweight[item.id]['process']
         # 名单保护记录仅关联其本人同部门采集归档的 queried_at；不使用入库时间冒充采集时间。

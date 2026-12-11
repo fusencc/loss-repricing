@@ -98,6 +98,8 @@ def _open_index(path: Path) -> sqlite3.Connection:
             ON record_rows (department, business_date, updated_at DESC, item_id DESC);
         CREATE INDEX IF NOT EXISTS idx_rr_mode_created
             ON record_rows (mode, batch_created_at);
+        CREATE INDEX IF NOT EXISTS idx_rr_history_target
+            ON record_rows (platform, shop_id, site, product_id, item_key_id);
     """)
     return conn
 
@@ -294,6 +296,31 @@ def _sync_index(session, index_path: Path, record_department, upload_outcome, KE
             _LAST_SYNC_AT[key] = monotonic()
 
 
+def _indexed_repricing_counts(conn, page, scope, params, is_visible):
+    from app.services.records import HISTORY_TARGET_CHUNK, history_item_identity, record_status_for_display
+
+    targets = sorted({identity for record in page if (identity := history_item_identity(record['key']))})
+    counts = Counter()
+    scope_sql = ''.join(f' AND {condition}' for condition in scope)
+    for i in range(0, len(targets), HISTORY_TARGET_CHUNK):
+        chunk = targets[i:i + HISTORY_TARGET_CHUNK]
+        placeholders = ','.join('(?,?,?,?,?)' for _ in chunk)
+        # 先遍历本页目标，通过复合索引查找其历史，不扫描全部历史记录。
+        rows = conn.execute(f"""
+            WITH page_targets(p, sh, s, pr, it) AS (VALUES {placeholders})
+            SELECT platform, shop_id, site, product_id, item_key_id, sku, warehouse, erp_seller,
+                   status, exec_state, submit_status, row_status
+            FROM page_targets CROSS JOIN record_rows INDEXED BY idx_rr_history_target
+            WHERE platform = p AND shop_id = sh AND site = s AND product_id = pr AND item_key_id = it
+              AND (status = '已提价' OR exec_state IN ('accepted', 'uploaded', 'verified') OR submit_status = 'accepted')
+              {scope_sql}
+        """, [value for target in chunk for value in target] + params)
+        for row in rows:
+            if record_status_for_display(*row[8:]) == '已提价' and (is_visible is None or is_visible(row)):
+                counts[row[:5]] += 1
+    return counts
+
+
 def query_indexed_records(
     session,
     department=None,
@@ -329,12 +356,15 @@ def query_indexed_records(
         KEY_FIELDS,
         actor_erp_names,
         combine_pricing_process,
+        display_status,
         display_text,
+        history_item_identity,
         load_sales_aliases,
         public_record,
         record_department,
         roster_record_source,
         upload_outcome,
+        visible_saved_record_owner,
     )
     from app.services.coordination import ownership_scopes
 
@@ -354,26 +384,15 @@ def query_indexed_records(
     allowed_erp_names = (
         actor_erp_names(actor, load_sales_aliases(session, aliases)) if restricted else None
     )
-    if restricted and sales_user_ids:
-        for sp_name, ext_id in sales_user_ids.items():
-            if actor.username == 'sales-sso:' + ext_id:
-                allowed_erp_names.add(sp_name)
-
     def resolve_owner(erp_seller, key_dict):
+        if restricted:
+            return visible_saved_record_owner(actor, key_dict, erp_seller, ownerships, names, active_ids,
+                                             sales_user_ids, allowed_erp_names=allowed_erp_names)
         if erp_seller:
-            if restricted:
-                if erp_seller not in allowed_erp_names:
-                    return None
             return {'id': f'erp:{erp_seller}', 'name': erp_seller}
         own = next((ownerships[s] for s in ownership_scopes(key_dict) if s in ownerships), None)
         if own is None:
-            return None if restricted else {'id': None, 'name': '待分配'}
-        if restricted:
-            if own.owner_id != 'admin' and own.owner_id not in active_ids:
-                return None
-            if own.owner_id == actor.id or (actor.role == 'manager' and own.supervisor_id == actor.id):
-                return {'id': own.owner_id, 'name': names.get(own.owner_id, '管理员')}
-            return None
+            return {'id': None, 'name': '待分配'}
         name = '管理员' if own.owner_id == 'admin' else names.get(own.owner_id)
         return {'id': own.owner_id, 'name': name} if name else {'id': None, 'name': '待分配'}
 
@@ -386,26 +405,23 @@ def query_indexed_records(
         base_where.append('batch_created_at >= ?')
         base_params.append(display_after)
 
-    # 非管理员且无 Ownership 分配时，直接在 SQL 索引层按 erp_seller IN (...) 过滤，毫秒级完成！
+    # 历史沿用模式和系统展示边界，但不沿用当前部门、销售员或日期筛选。
+    history_scope, history_params = list(base_where), list(base_params)
+    # 非管理员且无 Ownership 分配时，先按可能匹配的 ERP 销售员缩小 SQL 范围。
     has_own_scope = restricted and any(
         (o.owner_id == actor.id or (actor.role == 'manager' and o.supervisor_id == actor.id))
         for o in ownerships.values()
     )
     if restricted and not has_own_scope:
-        if not allowed_erp_names:
+        sso_names = {name for name, ext_id in sales_user_ids.items()
+                     if ext_id and actor.username == 'sales-sso:' + ext_id}
+        candidates = allowed_erp_names | sso_names
+        if not candidates:
             base_where.append('1 = 0')
         else:
-            ph = ','.join('?' for _ in allowed_erp_names)
+            ph = ','.join('?' for _ in candidates)
             base_where.append(f'erp_seller IN ({ph})')
-            base_params.extend(sorted(allowed_erp_names))
-
-    def display_status(record):
-        execution = record.get('execution') or {}
-        if execution.get('state') in {'failed', 'unknown', 'submitting'} or execution.get('row_status') == 'rejected' or execution.get('submit_status') == 'rejected':
-            return '待处理'
-        if record['status'] == '已提价' or execution.get('state') in {'accepted', 'uploaded', 'verified'} or execution.get('submit_status') == 'accepted':
-            return '已提价'
-        return '不调价' if record['status'] == '不调价' else '待处理'
+            base_params.extend(sorted(candidates))
 
     summary_view = view in {'summary', 'directory'}
     today = datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
@@ -436,13 +452,14 @@ def query_indexed_records(
                 latest_priced[ident] = record
                 group['latestPriced'] = record['id']
 
+    history_counts = Counter()
     with closing(_open_index(index_path)) as conn:
         departments = []
         selected = department
         if view != 'seller':
             where_sql = (' WHERE ' + ' AND '.join(base_where)) if base_where else ''
-            if restricted and has_own_scope:
-                # 极少数带 Ownership 分配的非管理员逐行检查可见性
+            if restricted and ownerships:
+                # Ownership 可能覆盖 ERP 归属，目录计数也要先验证每条记录的权限。
                 counts = Counter()
                 for r in conn.execute(
                     f'SELECT department, erp_seller, platform, shop_id, site, product_id, item_key_id, sku, warehouse FROM record_rows{where_sql}',
@@ -537,32 +554,38 @@ def query_indexed_records(
                     count_summary(record)
                 else:
                     merged.append(record)
+        if not summary_view:
+            merged.sort(key=order_key, reverse=True)
+            merged_by_id = {record['id']: record for record in merged}
+            scoped = [
+                r for r in merged
+                if (seller is None or ('seller:' + r['seller']['id'] if r['seller']['id'] is not None else 'unassigned') == seller)
+                and (start is None or r['business_date'] >= start)
+                and (end is None or r['business_date'] <= end)
+            ]
+            scope_counts = dict.fromkeys(('已提价', '待处理', '不调价'), 0) | dict(Counter(display_status(r) for r in scoped))
+            scope_shops = len({(r['key'].get('platform'), r['key'].get('shop_id')) for r in scoped})
+            query_text = keyword.strip().lower()
+            matched = [
+                r for r in scoped
+                if (status is None or status == '全部' or display_status(r) == status)
+                and (not query_text or query_text in '\n'.join(str(v) for v in (
+                    r['key'].get('sku'), r['key'].get('product_id'), r['key'].get('item_id'),
+                    r.get('shop_name'), r['key'].get('shop_id')) if v).lower())
+            ]
+            matched_total = len(matched)
+            page = matched[offset:offset + limit] if limit is not None else matched
+            wanted_ids = [r['id'] for r in page]
+            if view == 'seller':
+                def history_visible(row):
+                    return resolve_owner(row[7], dict(zip(KEY_FIELDS, row[:7]))) is not None
+
+                history_counts = _indexed_repricing_counts(conn, page, history_scope, history_params,
+                                                          history_visible if restricted else None)
     if summary_view:
         sellers = {ident: sellers[ident] for ident in sorted(sellers, key=newest.get, reverse=True)}
         merged_by_id = {record['id']: record for record in latest_priced.values()}
         wanted_ids = list(merged_by_id)
-    else:
-        merged.sort(key=order_key, reverse=True)
-        merged_by_id = {record['id']: record for record in merged}
-        scoped = [
-            r for r in merged
-            if (seller is None or ('seller:' + r['seller']['id'] if r['seller']['id'] is not None else 'unassigned') == seller)
-            and (start is None or r['business_date'] >= start)
-            and (end is None or r['business_date'] <= end)
-        ]
-        scope_counts = dict.fromkeys(('已提价', '待处理', '不调价'), 0) | dict(Counter(display_status(r) for r in scoped))
-        scope_shops = len({(r['key'].get('platform'), r['key'].get('shop_id')) for r in scoped})
-        query_text = keyword.strip().lower()
-        matched = [
-            r for r in scoped
-            if (status is None or status == '全部' or display_status(r) == status)
-            and (not query_text or query_text in '\n'.join(str(v) for v in (
-                r['key'].get('sku'), r['key'].get('product_id'), r['key'].get('item_id'),
-                r.get('shop_name'), r['key'].get('shop_id')) if v).lower())
-        ]
-        matched_total = len(matched)
-        page = matched[offset:offset + limit] if limit is not None else matched
-        wanted_ids = [r['id'] for r in page]
 
     # 只从主库按主键回读当前页的 10~30 条完整 Item / Batch / Execution！
     items = []
@@ -616,6 +639,9 @@ def query_indexed_records(
             batch = batches_map[item.batch_id]
             source = merged_by_id[iid]
             record = public_record(item, batch, executions.get(iid), source['department'], source['seller'])
+            if view == 'seller':
+                target = history_item_identity(record['key'])
+                record['historical_success_count'] = history_counts[target] if target is not None else None
             if merged_by_id[iid].get('process'):
                 record['process'] = merged_by_id[iid]['process']
             if record['display_time'] is None and item.status == '不调价':
@@ -663,7 +689,8 @@ def query_indexed_records(
         if source.get('capture_complete') is False and 'department:' + source.get('department', '') == selected:
             if restricted:
                 sp = (source.get('salesperson') or '').strip()
-                if sp not in (allowed_erp_names or set()):
+                ext_id = sales_user_ids.get(sp)
+                if sp not in (allowed_erp_names or set()) and (not ext_id or actor.username != 'sales-sso:' + ext_id):
                     continue
             scope_issues.append({
                 'salesperson': source['salesperson'], 'department': source['department'],

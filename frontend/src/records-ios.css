@@ -41,13 +41,16 @@
 
 /* ---------- 大标题 + 毛玻璃顶栏 ---------- */
 .records-header {
+  --records-header-label: #f2f2f7;
+  --records-segment-selected-bg: #3a3a3c;
+  --records-segment-selected-hover-bg: #48484a;
   position: sticky; top: 12px; z-index: 20;
   margin: 0 -16px 26px; padding: 12px 16px; border-radius: 20px;
   background: rgba(20, 27, 47, .55);
   backdrop-filter: saturate(160%) blur(20px);
   -webkit-backdrop-filter: saturate(160%) blur(20px);
 }
-.records-title h1 { font-size: 32px; font-weight: 700; letter-spacing: -.02em; }
+.records-title > h1 { font-size: 32px; font-weight: 700; letter-spacing: -.02em; color: var(--records-header-label); }
 .records-mark { border-radius: 9px; }
 
 /* ---------- 分段控件 ---------- */
@@ -58,11 +61,15 @@
 }
 .records-departments button:hover { background: rgba(255, 255, 255, .04); color: var(--r-text); }
 .records-departments button:active { transform: scale(.95); }
-.records-departments button.active {
-  color: var(--r-mint); font-weight: 600; border: 0;
-  background: rgba(142, 224, 198, .14);
+.records-departments > button.active {
+  color: var(--records-header-label); font-weight: 600; border: 0;
+  background: var(--records-segment-selected-bg);
   box-shadow: 0 2px 8px rgba(0, 0, 0, .25), inset 0 1px rgba(255, 255, 255, .08);
 }
+.records-departments > button.active:hover { background: var(--records-segment-selected-hover-bg); }
+.records-header .records-account-action { color: var(--records-header-label); font-weight: 600; }
+.records-departments > button:focus-visible,
+.records-header .records-account-action:focus-visible { outline-color: var(--records-header-label); }
 
 /* ---------- 概览 ---------- */
 .records-overview { padding: 0 4px; font-size: 13px; }
@@ -113,14 +120,6 @@
 .records-person-row:active { background: rgba(255, 255, 255, .06); }
 .records-person-button strong { font-weight: 600; }
 
-/* 头像统一单色，不再四色轮换 */
-.records-avatar,
-.records-avatar.tone-1, .records-avatar.tone-2, .records-avatar.tone-3 {
-  border: 0; color: var(--r-text); font-weight: 600;
-  background: linear-gradient(145deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, .05));
-  box-shadow: inset 0 1px rgba(255, 255, 255, .12);
-}
-
 .records-price-change, .records-stage-field strong {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
   font-variant-numeric: tabular-nums;
@@ -152,10 +151,17 @@
   backdrop-filter: saturate(160%) blur(36px); -webkit-backdrop-filter: saturate(160%) blur(36px);
 }
 .records-dialog .el-dialog__header { position: relative; padding-top: 28px; }
-.records-dialog .el-dialog__header::before {
+.records-dialog .records-log-close-handle {
+  position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  width: 56px; height: 44px; padding: 0; border: 0; background: transparent;
+  cursor: pointer; touch-action: manipulation;
+}
+.records-dialog .records-log-close-handle::before {
   content: ""; position: absolute; top: 9px; left: 50%; width: 36px; height: 5px;
   margin-left: -18px; border-radius: 3px; background: rgba(255, 255, 255, .18);
 }
+.records-dialog .records-log-close-handle:focus-visible { outline: none; }
+.records-dialog .records-log-close-handle:focus-visible::before { outline: 2px solid var(--r-mint); outline-offset: 3px; }
 .records-dialog .el-dialog__title { font-size: 21px; font-weight: 700; }
 .records-dialog .el-dialog__headerbtn { width: 30px; height: 30px; top: 24px; right: 20px; background: var(--ios-fill); transition: transform .25s var(--ios-bounce); }
 .records-dialog .el-dialog__headerbtn:hover { background: var(--ios-fill-2); }
@@ -215,30 +221,31 @@
 }
 
 /* ==========================================================================
-   主题切换按钮
+   主题选择
    ========================================================================== */
 .records-theme-toggle {
-  display: grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0;
-  border: 0; border-radius: 50%; cursor: pointer;
-  background: var(--ios-fill); color: var(--r-amber);
-  transition: background-color .25s, color .25s, transform .3s var(--ios-bounce);
+  display: grid; flex: none; place-items: center; width: 36px; height: 36px; padding: 0;
+  border: 0; border-radius: 12px; cursor: pointer;
+  background: var(--ios-fill); color: var(--r-text);
+  transition: background-color .25s, color .25s;
 }
+.records-theme-toggle svg { width: 17px; height: 17px; }
 .records-theme-toggle:hover { background: var(--ios-fill-2); }
-.records-theme-toggle:active { transform: scale(.86); }
-.records-theme-toggle svg { width: 18px; height: 18px; }
-.records-theme-icon-enter-active, .records-theme-icon-leave-active { transition: transform .35s var(--ios-spring), opacity .25s; }
-.records-theme-icon-enter-from { opacity: 0; transform: rotate(-90deg) scale(.5); }
-.records-theme-icon-leave-to { opacity: 0; transform: rotate(90deg) scale(.5); }
+.records-theme-toggle:focus-visible { outline-color: var(--records-header-label); }
 @media (max-width: 680px) { .records-theme-toggle { position: absolute; top: 10px; right: 10px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .records-theme-icon-enter-active, .records-theme-icon-leave-active { transition: opacity .15s, transform .15s; }
+  .records-theme-icon-enter-from, .records-theme-icon-leave-to { opacity: 0; transform: scale(.75); }
+}
 
 /* 主题切换时颜色平滑过渡 */
 .records-glass, .records-header, .records-status, .records-counts > span, .records-departments,
-.records-search input, .records-avatar, .records-table th, .records-table td {
+.records-search input, .records-table th, .records-table td {
   transition: background-color .4s, color .4s, border-color .4s, box-shadow .4s;
 }
 
 /* ==========================================================================
-   浅色主题：暖白底 + 薄荷/靛蓝双色光晕，白色毛玻璃卡片，墨蓝文字
+   浅色主题：iOS 中性灰白底，白色毛玻璃卡片，墨蓝文字
    ========================================================================== */
 .theme-light.records-page,
 .theme-light.records-dialog {
@@ -258,25 +265,31 @@
   color-scheme: light;
 }
 .theme-light.records-page {
-  background:
-    radial-gradient(45% 40% at 0% 0%, rgba(120, 210, 190, .30), transparent 70%),
-    radial-gradient(45% 40% at 100% 0%, rgba(150, 165, 240, .28), transparent 70%),
-    radial-gradient(60% 45% at 50% 100%, rgba(255, 214, 170, .22), transparent 70%),
-    linear-gradient(180deg, #f5f7fb 0%, #eef1f7 100%);
+  background: #f2f2f7;
 }
-.theme-light .records-aura { border-color: rgba(120, 140, 220, .10); opacity: .8; }
-.theme-light .records-dots { filter: invert(1) hue-rotate(180deg); opacity: .25; }
-.theme-light .records-header { background: rgba(248, 250, 253, .7); box-shadow: 0 1px 0 rgba(255, 255, 255, .8) inset; }
-.theme-light .records-title h1 {
-  background: linear-gradient(120deg, #18223a 30%, #0e8a74 100%);
-  -webkit-background-clip: text; background-clip: text; color: transparent;
+.theme-light.records-page .records-aura,
+.theme-light.records-page .records-dots { display: none; }
+.theme-light .records-header {
+  --records-header-label: #1c1c1e;
+  --records-segment-selected-bg: #fff;
+  --records-segment-selected-hover-bg: #fafafa;
+  background: rgba(248, 250, 253, .7); box-shadow: 0 1px 0 rgba(255, 255, 255, .8) inset;
 }
-.theme-light .records-departments { background: rgba(24, 34, 58, .06); }
-.theme-light .records-departments button:hover { background: rgba(255, 255, 255, .6); }
-.theme-light .records-departments button.active {
-  color: var(--r-mint); background: #fff;
-  box-shadow: 0 3px 10px rgba(24, 34, 58, .10), 0 1px 2px rgba(24, 34, 58, .06);
+.theme-light .records-departments { background: rgba(118, 118, 128, .12); }
+.theme-light .records-departments button:not(.active):hover { background: rgba(255, 255, 255, .6); }
+.theme-light .records-departments > button.active {
+  box-shadow: 0 3px 8px rgba(0, 0, 0, .10), 0 1px 2px rgba(0, 0, 0, .06);
 }
+
+@media (forced-colors: active) {
+  .records-departments > button.active,
+  .records-departments > button.active:hover {
+    forced-color-adjust: none;
+    color: HighlightText; background: Highlight; box-shadow: none;
+  }
+  .records-departments > button.active:focus-visible { outline-color: ButtonText; }
+}
+
 .theme-light .records-counts > span { background: rgba(255, 255, 255, .7); box-shadow: var(--ios-shadow); }
 .theme-light .records-glass { border-color: rgba(255, 255, 255, .9); }
 .theme-light .records-panel-heading { background: linear-gradient(180deg, rgba(255, 255, 255, .6), transparent); }
@@ -284,14 +297,6 @@
 .theme-light .records-log-search input:focus-visible { background: #fff; box-shadow: 0 0 0 3px rgba(14, 138, 116, .18); }
 .theme-light .records-person-row:hover, .theme-light .records-person-row:focus-within { background: rgba(14, 138, 116, .04); }
 .theme-light .records-person-row:active { background: rgba(14, 138, 116, .07); }
-.theme-light .records-avatar,
-.theme-light .records-avatar.tone-1, .theme-light .records-avatar.tone-2, .theme-light .records-avatar.tone-3 {
-  color: #fff; background: linear-gradient(145deg, #3fb89f, #0e8a74);
-  box-shadow: 0 4px 12px rgba(14, 138, 116, .25);
-}
-.theme-light .records-avatar.tone-1, .theme-light .records-avatar.tone-3 {
-  background: linear-gradient(145deg, #7d8cc9, #4a5878); box-shadow: 0 4px 12px rgba(74, 88, 120, .22);
-}
 .theme-light .records-status.attention { background: rgba(232, 150, 50, .12); }
 .theme-light .records-table .records-margin-cell > strong { color: #d6453d; }
 .theme-light .records-stage-field dd strong.records-value-red { color: #d6453d; }
@@ -306,7 +311,7 @@
   background: rgba(250, 251, 254, .94); border-color: rgba(255, 255, 255, .9);
   box-shadow: 0 30px 80px rgba(30, 45, 90, .22), inset 0 1px #fff;
 }
-.theme-light.records-dialog .el-dialog__header::before { background: rgba(24, 34, 58, .18); }
+.theme-light.records-dialog .records-log-close-handle::before { background: rgba(24, 34, 58, .18); }
 .theme-light .records-log-states button.active { color: var(--r-mint); background: #fff; box-shadow: 0 2px 8px rgba(24, 34, 58, .10); }
 .theme-light .records-log:hover { background: rgba(14, 138, 116, .035); }
 .theme-light .records-log-reason { color: var(--r-muted); border-left-color: rgba(14, 138, 116, .4); }

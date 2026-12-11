@@ -157,7 +157,9 @@ def test_dated_detail_sql_excludes_historical_execution_projection(client, monke
         classified.clear(); batches.clear(); projected.clear()
         popup = department_records(session, 'department:Tiktok一部', view='seller', limit=10, **params)
         assert classified == ['i3'] and batches == ['b3']
-        assert popup['items'] == data['items'] and popup['total'] == data['total']
+        assert popup['items'][0]['historical_success_count'] == 0  # unrelated historical successes do not count
+        assert [{k: v for k, v in row.items() if k != 'historical_success_count'} for row in popup['items']] == data['items']
+        assert popup['total'] == data['total']
     assert projected == ['i3']
     assert 'batches.business_date >=' in statements[0]
     assert 'batches.business_date <=' in statements[0]
