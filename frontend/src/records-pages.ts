@@ -1,4 +1,4 @@
-import { filterRecordItems, type BusinessDateRange, type RecordData, type RecordItem, type RecordStatusFilter } from './records-model.ts'
+import { repeatedStatus, filterRecordItems, type BusinessDateRange, type RecordData, type RecordItem, type RecordStatusFilter } from './records-model.ts'
 
 const pageSize = 10
 const all = '全部'
@@ -39,7 +39,7 @@ export class SellerPages {
     if (!full || (full.revision !== this.revision && exact?.revision === this.revision)) return exact
     let source = full
     if (full.next !== null) {
-      if (status === all) return exact
+      if (status === all || status === repeatedStatus) return exact
       const group = this.pages.get(filterKey(status, ''))
       if (group?.revision === this.revision && group.next === null) source = group
       else {
@@ -56,6 +56,13 @@ export class SellerPages {
   }
   async load(status: RecordStatusFilter, keyword: string, append = false) {
     const key = filterKey(status, keyword)
+    if (status === repeatedStatus) {
+      const full = this.pages.get(base)
+      if (!full || full.revision !== this.revision || full.next !== null) await this.exportItems()
+      const page = this.peek(status, keyword)
+      if (append && page?.next != null) this.rememberShown(key, page.next + pageSize)
+      return this.peek(status, keyword)
+    }
     const page = this.peek(status, keyword)
     if (page?.revision === this.revision) {
       if (!append || page.next === null) return page

@@ -24,7 +24,8 @@ test('all three display status filters have decorative tone dots before their un
   const filter = html.match(/<div class="records-log-states">([\s\S]*?)<\/div>/)?.[1]
   assert.ok(filter)
   const buttons = [...filter.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
-  assert.equal(buttons.length, 4)
+  assert.equal(buttons.length, 5)
+  assert.match(buttons[4][2], /重复提价 ≥ 2 次/)
   // 待核验并入待处理，筛选项只保留三态。
   for (const [index, [state, label, count]] of [
     ['全部', '全部', 4], ['已提价', '已提价', 1], ['待处理', '待处理', 2], ['不调价', '不调价', 1],

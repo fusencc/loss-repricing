@@ -21,6 +21,7 @@ export interface RecordStages {
   rows: RecordStage[]
 }
 export interface RecordItem {
+  repeatCount?: number
   process?: { id: string; updated_at: string; stage: string; reason: string }[]
   id: string; batch_id: string; key: Record<string, string>
   seller: { id: string | null; name: string }; department: string | null; shop_name: string | null
@@ -261,10 +262,29 @@ export function stagePercentLabel(value: string | null | undefined): string {
 }
 
 // 弹窗筛选只合并显示分组，不修改记录原状态或执行动作；关键词匹配 SKU、商品/子商品 ID、店铺名与店铺 ID。
-export type RecordStatusFilter = RecordDisplayState | '全部'
+export const repeatedStatus = '重复提价 ≥ 2 次'
+export type RecordStatusFilter = RecordDisplayState | '全部' | typeof repeatedStatus
+
+export function repeatedRepricing(items: RecordItem[]): RecordItem[] {
+  const counts = new Map<string, number>()
+  const keyed: { item: RecordItem; key: string }[] = []
+  const seen = new Set<string>()
+  for (const item of items) {
+    if (recordStatusLabel(item) !== '已提价' || !item.key.shop_id || !item.key.item_id || seen.has(item.id)) continue
+    seen.add(item.id)
+    const key = JSON.stringify([item.key.shop_id, item.key.item_id])
+    keyed.push({ item, key })
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return keyed.flatMap(({ item, key }) => {
+    const repeatCount = counts.get(key)!
+    return repeatCount >= 2 ? [{ ...item, repeatCount }] : []
+  })
+}
 
 export function filterRecordItems(items: RecordItem[], status: RecordStatusFilter, query: string): RecordItem[] {
   const keyword = query.trim().toLowerCase()
+  if (status === repeatedStatus) return filterRecordItems(repeatedRepricing(items), '全部', query)
   return items.filter(item => {
     if (status !== '全部' && recordStatusLabel(item) !== status) return false
     if (!keyword) return true

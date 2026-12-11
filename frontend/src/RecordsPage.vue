@@ -5,7 +5,7 @@ import { ElDatePicker } from 'element-plus'
 import { api, timeLabel, type Principal } from './api'
 import { connectRecords } from './records-live'
 import { SellerPages } from './records-pages'
-import { recordTone, recordDisplayStates, recordDepartments, initialRecordDepartment, sortedSellerSummaries,
+import { repeatedStatus, filterRecordItems, recordTone, recordDisplayStates, recordDepartments, initialRecordDepartment, sortedSellerSummaries,
   todayBusinessDateRange, type RecordStatusFilter, type BusinessDateRange, type RecordData, type SellerGroup, type SellerSummary, type RecordSummary, type RecordItem } from './records-model'
 import { formatDecimal } from './decimal-display'
 import { downloadSellerExcel } from './records-download'
@@ -316,8 +316,11 @@ async function downloadRange(group: Pick<SellerGroup, 'id' | 'name'>, range: Bus
   downloadError.value = ''
   const name = departmentName.value
   try {
-    const items = await sellerDetails(group.id, range, dept)
-    await downloadSellerExcel({ name: group.name, items }, name, range)
+    const repeated = scope === 'dialog' && detailStatus.value === repeatedStatus
+    const keyword = detailKeyword.value
+    const all = await sellerDetails(group.id, range, dept)
+    const items = repeated ? filterRecordItems(all, repeatedStatus, keyword) : all
+    await downloadSellerExcel({ name: group.name, items, repeated }, name, range)
   } catch {
     if (department.value === dept) downloadError.value = 'Excel 下载未成功，请重试。'
   } finally { downloads.value.delete(key) }
@@ -430,7 +433,7 @@ onUnmounted(() => {
                 :editable="false" :automatic-dropdown="false" :show-now="false"
                 @update:model-value="changeLogDate('end', $event)" />
             </div>
-            <button type="button" class="records-download records-log-download" title="下载所选日期的 Excel" aria-label="下载所选日期的 Excel"
+            <button type="button" class="records-download records-log-download" :title="detailStatus === repeatedStatus ? '下载重复提价明细' : '下载所选日期的 Excel'" :aria-label="detailStatus === repeatedStatus ? '下载重复提价明细' : '下载所选日期的 Excel'"
               :disabled="downloadBusy(activeSeller.id, 'dialog')" :aria-busy="downloadBusy(activeSeller.id, 'dialog')" @click="downloadRange(activeSeller, logRange, 'dialog')"><span v-if="downloadBusy(activeSeller.id, 'dialog')" class="records-loading-ring" aria-hidden="true"></span><Download v-else aria-hidden="true" /></button>
           </div>
         </div>

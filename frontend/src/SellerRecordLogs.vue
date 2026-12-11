@@ -5,7 +5,7 @@ import { formatDecimal } from './decimal-display.ts'
 import { timeLabel } from './api'
 import SkuPriceReferenceView from './SkuPriceReference.vue'
 import RecordIdCopy from './RecordIdCopy.vue'
-import { recordPrice, recordTone, recordStatusLabel, recordDisplayStates, countRecordStatuses,
+import { repeatedStatus, recordPrice, recordTone, recordStatusLabel, recordDisplayStates, countRecordStatuses,
   changeLabel, isPositiveChange, isNegativeAmount, filterRecordItems, stagePriceLabel, recordStageLabel, recordStateReason,
   type RecordStatusFilter, type RecordItem } from './records-model'
 
@@ -22,7 +22,7 @@ function uploadedPriceLabel(column: string | null | undefined) {
   if (column === '税后价格') return '上传税后价'
   return '系统上传价'
 }
-const statuses: RecordStatusFilter[] = ['全部', ...recordDisplayStates]
+const statuses = ['全部', ...recordDisplayStates] as const
 // 分页时数字来自后端完整日期范围，不以当前十条重新统计。
 const counts = computed(() => props.counts ?? countRecordStatuses(props.items))
 const visibleItems = computed(() => props.total !== undefined ? props.items : filterRecordItems(props.items, statusFilter.value, keyword.value))
@@ -52,6 +52,8 @@ watchPostEffect(onCleanup => {
           :aria-pressed="statusFilter === state"
           :class="{ active: statusFilter === state }"
           @click="emit('filter', state, keyword)"><i v-if="state !== '全部'" class="records-log-filter-dot" :class="recordTone(state)" aria-hidden="true"></i>{{ state }} <span class="records-log-filter-count">{{ state === '全部' ? (total ?? items.length) : (counts[state] ?? 0) }}</span></button>
+        <button type="button" :aria-pressed="statusFilter === repeatedStatus" :class="{ active: statusFilter === repeatedStatus }"
+          @click="emit('filter', repeatedStatus, keyword)">{{ repeatedStatus }}</button>
       </div>
       <div class="records-log-search" role="search">
         <input :value="keyword" type="search"
@@ -71,6 +73,7 @@ watchPostEffect(onCleanup => {
               label="店铺" :show-icon="false" inline /><span> / {{ item.key.site }}</span></p>
             <!-- key.item_id 是规范身份中的具体商品 ID；不拿产品 ID 或主 SKU 补齐，缺失只影响展示。 -->
             <p><RecordIdCopy v-if="item.key.item_id" :value="item.key.item_id" label="商品ID" prefix="商品ID：" :show-icon="false" /><template v-else>商品ID：—</template></p>
+            <p v-if="item.repeatCount">所选日期内成功提价 {{ item.repeatCount }} 次</p>
             <p><RecordIdCopy v-if="item.key.product_id" :value="item.key.product_id" label="产品ID" prefix="产品ID：" :show-icon="false" /><template v-else>产品ID：—</template></p>
           </div>
         </header>
